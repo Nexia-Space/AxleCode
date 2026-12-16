@@ -38,7 +38,10 @@ deduplicates `(userId, eventId)`, but token counts and costs are not authoritati
 Cloud-job credits are a separate, server-owned ledger (`src/cloudMongo.ts`). Bachs checkout and
 subscription webhooks are handled under `/v1/billing/*`; credits purchased there and the monthly
 plan allowance are applied to the hosted provider gateway's own balance through its internal credit
-route (`src/gateway.ts`), which stays authoritative for model spend.
+route (`src/gateway.ts`), which stays authoritative for model spend. Run-machine hours are a second
+server-owned ledger (`axle_run_hour_accounts`): included monthly hours reset per UTC month, purchased
+extra hours carry over, sessions auto-stop after ten idle minutes, and top-ups arrive only through
+the `run_hours` Bachs webhook.
 
 Focused verification from the monorepo directory:
 
@@ -79,6 +82,7 @@ wrangler secret put AXLE_GITHUB_TOKEN            # optional: resolves branch/tag
 wrangler secret put AXLE_BILLING_CONFIG
 wrangler secret put AXLE_BACHS_API_KEY
 wrangler secret put AXLE_PRO_BACHS_PRODUCT_ID
+wrangler secret put AXLE_RUN_HOURS_BACHS_PRODUCT_ID
 wrangler secret put AXLE_PRO_PLUS_BACHS_PRODUCT_ID
 wrangler secret put AXLE_ULTRA_BACHS_PRODUCT_ID
 wrangler secret put AXLE_CREDITS_BACHS_PRODUCT_ID
@@ -87,6 +91,8 @@ wrangler secret put AXLE_GATEWAY_INTERNAL_URL    # gateway origin, no /v1 suffix
 wrangler secret put AXLE_INTERNAL_TOKEN          # same value as the gateway's INTERNAL_API_TOKEN
 ```
 
+`AXLE_PRO_BACHS_PRODUCT_ID` is the required Pro product. The Pro+/Ultra/credits ids remain optional
+for existing accounts, and `AXLE_RUN_HOURS_BACHS_PRODUCT_ID` enables extra run-hour top-ups.
 `AXLE_TEAM_BACHS_PRODUCT_ID` remains supported as the legacy name for the Pro+ product when
 `AXLE_PRO_PLUS_BACHS_PRODUCT_ID` is unset.
 

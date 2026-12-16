@@ -251,6 +251,65 @@ describe("CloudJobsClient", () => {
     expect(session.checkoutUrl).toBe("https://checkout.bachs.io/c/Mz9wDp3sVn7QaTf");
   });
 
+  it("sends run-hour top-up checkouts with the hour quantity", async () => {
+    const { client, calls } = createClient({
+      handle: () =>
+        jsonResponse(200, {
+          checkoutId: "chk_hours_1",
+          checkoutUrl: "https://checkout.bachs.io/c/hours",
+        }),
+    });
+    const session = await client.createCheckoutSession({
+      plan: "run-hours",
+      hours: 12,
+      email: "buyer@example.com",
+    });
+    expect(calls[0]?.url).toBe("https://accounts.example.com/v1/billing/checkout");
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({
+      plan: "run-hours",
+      hours: 12,
+      email: "buyer@example.com",
+    });
+    expect(session.checkoutId).toBe("chk_hours_1");
+  });
+
+  it("starts, heartbeats, and stops cloud run sessions", async () => {
+    const runHours = {
+      includedHours: 60,
+      usedHours: 1,
+      remainingHours: 59,
+      extraHours: 0,
+      warning: false,
+      exhausted: false,
+      resetsAt: "2026-12-01T00:00:00.000Z",
+      topupPricePerHourUsd: 0.5,
+      activeSession: {
+        sessionId: "session-1",
+        startedAt: "2026-11-10T09:00:00.000Z",
+        lastActivityAt: "2026-11-10T09:05:00.000Z",
+        expiresAt: "2026-11-10T09:15:00.000Z",
+      },
+    };
+    const { client, calls } = createClient({
+      handle: () => jsonResponse(200, runHours),
+    });
+    const started = await client.startRunSession("session-1");
+    const heartbeat = await client.heartbeatRunSession("session-1");
+    const stopped = await client.stopRunSession("session-1");
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://accounts.example.com/v1/cloud/run/start",
+      "https://accounts.example.com/v1/cloud/run/activity",
+      "https://accounts.example.com/v1/cloud/run/stop",
+    ]);
+    for (const call of calls) {
+      expect(call.init?.method).toBe("POST");
+      expect(JSON.parse(String(call.init?.body))).toEqual({ sessionId: "session-1" });
+    }
+    expect(started.activeSession?.sessionId).toBe("session-1");
+    expect(heartbeat.remainingHours).toBe(59);
+    expect(stopped.topupPricePerHourUsd).toBe(0.5);
+  });
+
   it("rejects checkout responses that do not decode as contracts", async () => {
     const { client } = createClient({
       handle: () => jsonResponse(200, { checkoutId: "chk_1" }),

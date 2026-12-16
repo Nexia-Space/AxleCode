@@ -237,6 +237,8 @@ describe("cloud HTTP authorization and routing", () => {
       userId: "user-a",
       planId: "operator",
       monthlyCredits: 0,
+      monthlyRunHours: 0,
+      runHoursTopupPriceUsd: 0,
     });
     expect(
       (
@@ -298,6 +300,79 @@ describe("cloud HTTP authorization and routing", () => {
     expect((await request("/v1/cloud/jobs", "POST", cloudInputFixture))?.status).toBe(402);
     query.mockRejectedValue(new CloudJobError("cloud_not_entitled"));
     expect((await request("/v1/cloud/jobs", "POST", cloudInputFixture))?.status).toBe(403);
+  });
+  it("serves run-session start, activity, and stop for allowed users", async () => {
+    handle = createCloudRequestHandler({
+      config: cloudConfigFixture,
+      billing: billingConfigFixture,
+      store: createCloudJobStore(query, cloudConfigFixture, billingConfigFixture),
+      authenticate: async () => ({ userId, sessionId: "session-a" }),
+      touchSession,
+      corsOrigin: "https://app.invalid",
+    });
+    const summary = {
+      includedHours: 60,
+      usedHours: 0,
+      remainingHours: 60,
+      extraHours: 0,
+      warning: false,
+      exhausted: false,
+      resetsAt: "2026-12-01T00:00:00.000Z",
+      topupPricePerHourUsd: 0.5,
+      activeSession: null,
+    };
+    query.mockImplementation(async (operation: string) =>
+      operation.startsWith("run-session-") ? summary : null,
+    );
+    for (const [action, operation] of [
+      ["start", "run-session-start"],
+      ["activity", "run-session-activity"],
+      ["stop", "run-session-stop"],
+    ] as const) {
+      const response = await request(`/v1/cloud/run/${action}`, "POST", {
+        sessionId: "session-1",
+      });
+      expect(response?.status).toBe(200);
+      expect(await response?.json()).toEqual(summary);
+      expect(query).toHaveBeenCalledWith(operation, {
+        userId: "user-a",
+        sessionId: "session-1",
+        monthlyRunHours: 60,
+        runHoursTopupPriceUsd: 0.5,
+      });
+    }
+    expect((await request("/v1/cloud/run/start", "GET"))?.status).toBe(404);
+    expect((await request("/v1/cloud/run/start", "POST", {}))?.status).toBe(400);
+    expect((await request("/v1/cloud/run/start", "POST", { sessionId: "bad id" }))?.status).toBe(
+      400,
+    );
+  });
+  it("denies run-session routes to users outside the allowlist and maps domain errors", async () => {
+    handle = createCloudRequestHandler({
+      config: cloudConfigFixture,
+      billing: billingConfigFixture,
+      store: createCloudJobStore(query, cloudConfigFixture, billingConfigFixture),
+      authenticate: async () => ({ userId, sessionId: "session-a" }),
+      touchSession,
+      corsOrigin: "https://app.invalid",
+    });
+    userId = "user-b";
+    const denied = await request("/v1/cloud/run/start", "POST", { sessionId: "session-1" });
+    expect(denied?.status).toBe(403);
+    expect(await denied?.json()).toEqual({ error: "cloud_access_denied" });
+    expect(query).not.toHaveBeenCalledWith("run-session-start", expect.anything());
+    userId = "user-a";
+    for (const [code, status] of [
+      ["run_session_active", 409],
+      ["run_hours_exhausted", 402],
+      ["run_machine_not_entitled", 403],
+      ["run_session_not_found", 404],
+    ] as const) {
+      query.mockRejectedValueOnce(new CloudJobError(code));
+      const response = await request("/v1/cloud/run/start", "POST", { sessionId: "session-1" });
+      expect(response?.status).toBe(status);
+      expect(await response?.json()).toEqual({ error: code });
+    }
   });
 });
 

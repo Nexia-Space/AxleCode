@@ -12,6 +12,16 @@ import type {
   CloudSchedule,
   CloudScheduleInput,
 } from "@axle/contracts";
+import {
+  applyRunHoursTopup,
+  emptyRunHoursRecord,
+  heartbeatRunHoursSession,
+  reconcileRunHoursIdle,
+  runHoursSummary,
+  startRunHoursSession,
+  stopRunHoursSession,
+  type RunHoursRecord,
+} from "./runHours.ts";
 import { CloudJobError } from "./cloudErrors.ts";
 import { isDuplicateKeyError } from "./mongo.ts";
 import type { CloudQuery } from "./cloudStore.ts";
@@ -101,6 +111,22 @@ interface BillingEventDoc {
   _id: string;
   eventType: string;
   receivedAt: Date;
+}
+
+interface RunHoursSessionDoc {
+  sessionId: string;
+  startedAt: Date;
+  lastActivityAt: Date;
+}
+
+interface RunHoursAccountDoc {
+  _id: string;
+  periodMonth: string;
+  usedMs: number;
+  extraMs: number;
+  activeSession: RunHoursSessionDoc | null;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 interface CreateArgs {
@@ -215,6 +241,15 @@ interface BillingArgs {
   userId: string;
   planId: string;
   monthlyCredits: number;
+  monthlyRunHours?: number;
+  runHoursTopupPriceUsd?: number;
+}
+
+interface RunSessionArgs {
+  userId: string;
+  sessionId: string;
+  monthlyRunHours?: number;
+  runHoursTopupPriceUsd?: number;
 }
 
 interface GrantArgs extends BillingArgs {
@@ -229,6 +264,7 @@ interface WebhookArgs {
   userId: string | null;
   planId: string | null;
   providerReference: string | null;
+  runHoursTopupSeconds?: number;
 }
 
 /**
@@ -246,6 +282,7 @@ export function createCloudQuery(db: Db): CloudQuery {
   const ledger = db.collection<CreditLedgerDoc>("axle_credit_ledger");
   const subscriptions = db.collection<BillingSubscriptionDoc>("axle_billing_subscriptions");
   const billingEvents = db.collection<BillingEventDoc>("axle_billing_events");
+  const runHourAccounts = db.collection<RunHoursAccountDoc>("axle_run_hour_accounts");
 
   /** Serializes operations on one owner or environment, like pg_advisory_xact_lock. */
   const lock = async (session: ClientSession, key: string): Promise<void> => {
@@ -394,6 +431,60 @@ export function createCloudQuery(db: Db): CloudQuery {
     );
     await jobs.updateOne({ _id: job._id }, { $set: { settledCredits: charge } }, { session });
     return charge;
+  };
+
+  const runHoursLoad = async (
+    session: ClientSession,
+    userId: string,
+    nowMs: number,
+  ): Promise<{ record: RunHoursRecord; exists: boolean }> => {
+    const doc = await runHourAccounts.findOne({ _id: userId }, { session });
+    if (!doc) return { record: emptyRunHoursRecord(nowMs), exists: false };
+    return {
+      record: {
+        periodMonth: doc.periodMonth,
+        usedMs: doc.usedMs,
+        extraMs: doc.extraMs,
+        activeSession:
+          doc.activeSession === null
+            ? null
+            : {
+                sessionId: doc.activeSession.sessionId,
+                startedAtMs: doc.activeSession.startedAt.getTime(),
+                lastActivityAtMs: doc.activeSession.lastActivityAt.getTime(),
+              },
+      },
+      exists: true,
+    };
+  };
+
+  const runHoursSave = async (
+    session: ClientSession,
+    userId: string,
+    record: RunHoursRecord,
+    now: Date,
+  ): Promise<void> => {
+    await runHourAccounts.updateOne(
+      { _id: userId },
+      {
+        $set: {
+          periodMonth: record.periodMonth,
+          usedMs: record.usedMs,
+          extraMs: record.extraMs,
+          activeSession:
+            record.activeSession === null
+              ? null
+              : {
+                  sessionId: record.activeSession.sessionId,
+                  startedAt: new Date(record.activeSession.startedAtMs),
+                  lastActivityAt: new Date(record.activeSession.lastActivityAtMs),
+                },
+          updatedAt: now,
+        },
+        $setOnInsert: { createdAt: now },
+      },
+      { upsert: true, session },
+    );
   };
 
   const settleTerminalJob = async (session: ClientSession, jobId: string): Promise<void> => {
@@ -995,6 +1086,15 @@ export function createCloudQuery(db: Db): CloudQuery {
 
     if (operation === "webhook-apply") {
       const a = args as unknown as WebhookArgs;
+      if (
+        a.runHoursTopupSeconds !== undefined &&
+        (!Number.isSafeInteger(a.runHoursTopupSeconds) || a.runHoursTopupSeconds <= 0)
+      ) {
+        throw new CloudJobError("invalid_amount");
+      }
+      if (a.runHoursTopupSeconds !== undefined && a.userId === null) {
+        throw new CloudJobError("invalid_request");
+      }
       return runTransaction(db, async (session) => {
         const inserted = await billingEvents.updateOne(
           { _id: a.eventId },
@@ -1020,20 +1120,86 @@ export function createCloudQuery(db: Db): CloudQuery {
           );
           return { applied: true, granted: true };
         }
+        if (
+          a.eventType === "collection.succeeded" &&
+          a.userId !== null &&
+          a.runHoursTopupSeconds !== undefined &&
+          a.runHoursTopupSeconds > 0
+        ) {
+          const now = new Date();
+          const nowMs = now.getTime();
+          const loaded = await runHoursLoad(session, a.userId, nowMs);
+          const { record } = applyRunHoursTopup(loaded.record, {
+            hours: a.runHoursTopupSeconds / 3600,
+            nowMs,
+          });
+          await runHoursSave(session, a.userId, record, now);
+          return { applied: true, granted: true };
+        }
         return { applied: true, granted: false };
       });
+    }
+
+    if (
+      operation === "run-session-start" ||
+      operation === "run-session-activity" ||
+      operation === "run-session-stop"
+    ) {
+      const a = args as unknown as RunSessionArgs;
+      const kind = operation;
+      const outcome = await runTransaction(db, async (session) => {
+        await lock(session, `owner:${a.userId}`);
+        const now = new Date();
+        const nowMs = now.getTime();
+        const loaded = await runHoursLoad(session, a.userId, nowMs);
+        const input = {
+          sessionId: a.sessionId,
+          monthlyRunHours: Math.max(0, Math.trunc(a.monthlyRunHours ?? 0)),
+          nowMs,
+          ...(a.runHoursTopupPriceUsd !== undefined
+            ? { topupPricePerHourUsd: a.runHoursTopupPriceUsd }
+            : {}),
+        };
+        const result =
+          kind === "run-session-start"
+            ? startRunHoursSession(loaded.record, input)
+            : kind === "run-session-activity"
+              ? heartbeatRunHoursSession(loaded.record, input)
+              : stopRunHoursSession(loaded.record, input);
+        // Persist even an error outcome: idle reconciliation and cap billing
+        // are state changes that must commit before the error is reported.
+        await runHoursSave(session, a.userId, result.record, now);
+        return result;
+      });
+      if (outcome.error !== undefined) throw new CloudJobError(outcome.error);
+      return outcome.summary;
     }
 
     if (operation === "billing") {
       const a = args as unknown as BillingArgs;
       return runTransaction(db, async (session) => {
+        const now = new Date();
+        const nowMs = now.getTime();
         const account = await creditEnsure(
           session,
           a.userId,
           a.planId || "operator",
           Math.max(0, Math.trunc(a.monthlyCredits || 0)),
-          monthKey(new Date()),
+          monthKey(now),
         );
+        const monthlyRunHours = Math.max(0, Math.trunc(a.monthlyRunHours ?? 0));
+        const loaded = await runHoursLoad(session, a.userId, nowMs);
+        const reconciled = reconcileRunHoursIdle(loaded.record, { monthlyRunHours, nowMs });
+        if (!loaded.exists || reconciled.changed) {
+          await runHoursSave(session, a.userId, reconciled.record, now);
+        }
+        const runHours = runHoursSummary(reconciled.record, {
+          monthlyRunHours,
+          nowMs,
+          ...(a.runHoursTopupPriceUsd !== undefined
+            ? { topupPricePerHourUsd: a.runHoursTopupPriceUsd }
+            : {}),
+        });
         const rows = await ledger
           .find({ userId: a.userId }, { session })
           .sort({ entryId: -1 })
@@ -1053,6 +1219,7 @@ export function createCloudQuery(db: Db): CloudQuery {
             note: entry.note ?? null,
             createdAt: entry.createdAt.toISOString(),
           })),
+          runHours,
         };
       });
     }

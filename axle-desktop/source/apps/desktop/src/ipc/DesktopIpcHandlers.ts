@@ -21,6 +21,7 @@ import {
   setServerExposureMode,
   setTailscaleServeEnabled,
 } from "./methods/serverExposure.ts";
+import { getRemoteAccessLifetime, setRemoteAccessLifetime } from "./methods/remoteAccess.ts";
 import {
   bootstrapSshBearerSession,
   disconnectSshEnvironment,
@@ -84,6 +85,8 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(getServerExposureState);
   yield* ipc.handle(setServerExposureMode);
   yield* ipc.handle(setTailscaleServeEnabled);
+  yield* ipc.handle(getRemoteAccessLifetime);
+  yield* ipc.handle(setRemoteAccessLifetime);
   yield* ipc.handle(getAdvertisedEndpoints);
 
   yield* ipc.handle(getWslState);

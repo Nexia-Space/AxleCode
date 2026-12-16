@@ -1,6 +1,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -228,6 +229,22 @@ export const make = DesktopLifecycle.of({
     for (const argument of process.argv) deliverClerkCallback(argument);
     yield* electronApp.on("second-instance", (_event, commandLine: readonly string[]) => {
       for (const argument of commandLine) deliverClerkCallback(argument);
+      // A second launch must bring the running app forward. Without this the
+      // new process exits (it cannot get the lock) and the original one stays
+      // wherever it was — including windowless while attached to a daemon, in
+      // which case the user sees nothing at all and concludes Axle is broken.
+      void runEffect(
+        Effect.gen(function* () {
+          yield* logLifecycleInfo("second instance requested the window");
+          yield* desktopWindow.activate;
+          // The backend may still be cold-starting, and the splash may already
+          // have been dismissed. Put something on screen either way.
+          const mainWindow = yield* electronWindow.main;
+          if (Option.isNone(mainWindow)) {
+            yield* desktopWindow.showConnectingSplash;
+          }
+        }).pipe(Effect.withSpan("desktop.lifecycle.secondInstance")),
+      );
     });
     if (environment.platform === "darwin") {
       yield* electronApp.on("open-url", (event: Electron.Event, url: string) => {

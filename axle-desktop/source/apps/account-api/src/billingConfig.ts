@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { CloudPlanFeatures } from "@axle/contracts";
+import { CloudPlanFeatures, DEFAULT_EXTRA_RUN_HOURS_PRICE_USD } from "@axle/contracts";
 
 const Plan = Schema.Struct({
   planId: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9_-]*$/u), Schema.isMaxLength(64)),
@@ -15,12 +15,30 @@ const Plan = Schema.Struct({
   gatewayCredits: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1_000_000 })),
   ),
+  /** Axle Cloud capabilities: cloud copy of sessions/files. Off when omitted. */
+  cloudCopyEnabled: Schema.optionalKey(Schema.Boolean),
+  /** Cloud storage allowance in GB. Zero when omitted. */
+  cloudStorageLimitGb: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100_000 })),
+  ),
+  /** Whether the plan may start a cloud run machine (Pro). Off when omitted. */
+  runMachineEnabled: Schema.optionalKey(Schema.Boolean),
+  /** Monthly included run hours (60 on Pro). Zero when omitted. */
+  monthlyRunHours: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 744 })),
+  ),
+  /** Whether the plan may buy extra run hours. Off when omitted. */
+  extraRunHoursEnabled: Schema.optionalKey(Schema.Boolean),
 });
 const Config = Schema.Struct({
   plans: Schema.Array(Plan).check(Schema.isMinLength(1)),
   defaultPlanId: Schema.String,
   userPlans: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   creditsPerMinute: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10_000 })),
+  /** Price per extra run hour in USD. Defaults to DEFAULT_EXTRA_RUN_HOURS_PRICE_USD. */
+  extraRunHoursPriceUsd: Schema.optionalKey(
+    Schema.Number.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(100)),
+  ),
   adminToken: Schema.optionalKey(
     Schema.String.check(Schema.isMinLength(32), Schema.isMaxLength(256)),
   ),
@@ -46,6 +64,16 @@ export interface CloudJobEntitlement {
   readonly monthlyCredits: number;
   readonly maxConcurrentJobs: number;
   readonly features: PlanFeatures;
+  /** Whether the plan keeps a cloud copy of sessions and files. */
+  readonly cloudCopyEnabled: boolean;
+  /** Cloud storage allowance in GB; zero when the plan has none. */
+  readonly cloudStorageLimitGb: number;
+  /** Whether the plan may start a cloud run machine. */
+  readonly runMachineEnabled: boolean;
+  /** Included run hours per UTC calendar month; zero when none. */
+  readonly monthlyRunHours: number;
+  /** Whether the plan may buy extra run hours. */
+  readonly extraRunHoursEnabled: boolean;
 }
 
 /** Explicit operator billing configuration; absent means the deployment is unmetered. */
@@ -86,5 +114,15 @@ export function resolvePlanEntitlement(config: BillingConfig, planId: string): C
     monthlyCredits: plan.monthlyCredits,
     maxConcurrentJobs: plan.maxConcurrentJobs,
     features: plan.features ?? DEFAULT_PLAN_FEATURES,
+    cloudCopyEnabled: plan.cloudCopyEnabled ?? false,
+    cloudStorageLimitGb: plan.cloudStorageLimitGb ?? 0,
+    runMachineEnabled: plan.runMachineEnabled ?? false,
+    monthlyRunHours: plan.monthlyRunHours ?? 0,
+    extraRunHoursEnabled: plan.extraRunHoursEnabled ?? false,
   };
+}
+
+/** Price of one extra run hour in USD; falls back to the documented default. */
+export function extraRunHoursPriceUsd(config: BillingConfig): number {
+  return config.extraRunHoursPriceUsd ?? DEFAULT_EXTRA_RUN_HOURS_PRICE_USD;
 }

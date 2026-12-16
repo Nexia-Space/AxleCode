@@ -11,6 +11,14 @@ const Identifier = TrimmedNonEmptyString.check(
 export const CloudJobId = Identifier;
 export const CloudEnvironmentId = Identifier;
 export const CloudJobCommandId = Identifier;
+export const CloudRunSessionId = Identifier;
+
+/** Run machines stop automatically after this many minutes without activity. */
+export const RUN_MACHINE_IDLE_TIMEOUT_MINUTES = 10;
+/** Warn the user once this fraction of the monthly run-hour allowance is used. */
+export const RUN_HOURS_WARNING_RATIO = 0.8;
+/** Default price per extra run hour when the operator does not override it. */
+export const DEFAULT_EXTRA_RUN_HOURS_PRICE_USD = 0.5;
 export const CloudSourceRevision = Schema.String.check(
   Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
 );
@@ -217,8 +225,48 @@ export const CloudEntitlements = Schema.Struct({
   monthlyCredits: NonNegativeInt,
   maxConcurrentJobs: PositiveInt,
   features: CloudPlanFeatures,
+  /** Axle Cloud plan capabilities (Free vs Pro). Omitted by older servers. */
+  cloudCopyEnabled: Schema.optionalKey(Schema.Boolean),
+  cloudStorageLimitGb: Schema.optionalKey(NonNegativeInt),
+  runMachineEnabled: Schema.optionalKey(Schema.Boolean),
+  monthlyRunHours: Schema.optionalKey(NonNegativeInt),
+  extraRunHoursEnabled: Schema.optionalKey(Schema.Boolean),
 });
 export type CloudEntitlements = typeof CloudEntitlements.Type;
+
+export const CloudRunSession = Schema.Struct({
+  sessionId: CloudRunSessionId,
+  startedAt: IsoDateTime,
+  lastActivityAt: IsoDateTime,
+  /** When the idle timeout stops the machine if no activity arrives first. */
+  expiresAt: IsoDateTime,
+});
+export type CloudRunSession = typeof CloudRunSession.Type;
+
+/**
+ * Caller's run-hour allowance for the current month. Included hours reset on
+ * the first of each UTC month; purchased extra hours carry over.
+ */
+export const CloudRunHoursSummary = Schema.Struct({
+  includedHours: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  usedHours: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** Included hours plus purchased extra hours still available. */
+  remainingHours: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** Purchased top-up hours remaining; these do not reset monthly. */
+  extraHours: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  warning: Schema.Boolean,
+  exhausted: Schema.Boolean,
+  resetsAt: IsoDateTime,
+  topupPricePerHourUsd: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+  activeSession: Schema.NullOr(CloudRunSession),
+});
+export type CloudRunHoursSummary = typeof CloudRunHoursSummary.Type;
+
+/** Body for `POST /v1/cloud/run/{start,activity,stop}`. */
+export const CloudRunSessionInput = Schema.Struct({
+  sessionId: CloudRunSessionId,
+});
+export type CloudRunSessionInput = typeof CloudRunSessionInput.Type;
 
 export const CloudCreditLedgerEntry = Schema.Struct({
   entryId: Schema.Number,
@@ -243,6 +291,8 @@ export const CloudBillingView = Schema.Struct({
     entitlements: Schema.NullOr(CloudEntitlements),
   }),
   entries: Schema.Array(CloudCreditLedgerEntry),
+  /** Run-hour allowance for the current month; omitted by older servers. */
+  runHours: Schema.optionalKey(CloudRunHoursSummary),
 });
 export type CloudBillingView = typeof CloudBillingView.Type;
 

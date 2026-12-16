@@ -8,12 +8,17 @@ import type {
   CloudJobEvent,
   CloudJobLease,
   CloudJobResponseInput,
+  CloudRunHoursSummary,
   CloudWorkerLeaseInput,
   CloudWorkerUpdateInput,
 } from "@axle/contracts";
 import type { CloudConfig, CloudEnvironment } from "./cloudConfig.ts";
 import type { BillingConfig, CloudJobEntitlement } from "./billingConfig.ts";
-import { resolveCloudJobEntitlement, resolvePlanEntitlement } from "./billingConfig.ts";
+import {
+  extraRunHoursPriceUsd,
+  resolveCloudJobEntitlement,
+  resolvePlanEntitlement,
+} from "./billingConfig.ts";
 import { CloudJobError } from "./cloudErrors.ts";
 import { createCloudQuery } from "./cloudMongo.ts";
 import {
@@ -49,6 +54,7 @@ export interface CreditLedgerEntryView {
 export interface CreditBillingView {
   readonly account: CreditAccountView;
   readonly entries: ReadonlyArray<CreditLedgerEntryView>;
+  readonly runHours: CloudRunHoursSummary;
 }
 
 export function createCloudDatabase(db: Db) {
@@ -118,6 +124,18 @@ export function createCloudJobStore(
 ) {
   const entitlementFor = createCloudEntitlementResolver(query, billing);
   const environment = (id: string): CloudEnvironment => resolveCloudEnvironment(config, id);
+  const runHoursSettings = (entitlement: CloudJobEntitlement | null) => ({
+    monthlyRunHours: entitlement?.monthlyRunHours ?? 0,
+    runHoursTopupPriceUsd:
+      entitlement?.extraRunHoursEnabled === true && billing !== null
+        ? extraRunHoursPriceUsd(billing)
+        : 0,
+  });
+  const validateRunSessionId = (sessionId: string) => {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u.test(sessionId)) {
+      throw new CloudJobError("invalid_session_id");
+    }
+  };
   /**
    * Plan entitlement and the spend gate are resolved server-side; the client
    * never supplies its plan, balance, or limits.
@@ -213,10 +231,46 @@ export function createCloudJobStore(
         userId,
         planId: entitlement?.planId ?? "operator",
         monthlyCredits: entitlement?.monthlyCredits ?? 0,
+        ...runHoursSettings(entitlement),
       })) as Omit<CreditBillingView, "account"> & {
         account: Omit<CreditAccountView, "entitlements">;
       };
       return { ...view, account: { ...view.account, entitlements: entitlement } };
+    },
+    /** Starts a cloud run machine session, enforcing the plan entitlement and active cap. */
+    async startRunSession(userId: string, sessionId: string): Promise<CloudRunHoursSummary> {
+      validateRunSessionId(sessionId);
+      const entitlement = await entitlementFor(userId);
+      if (entitlement === null || !entitlement.runMachineEnabled) {
+        throw new CloudJobError("run_machine_not_entitled");
+      }
+      return (await query("run-session-start", {
+        userId,
+        sessionId,
+        ...runHoursSettings(entitlement),
+      })) as CloudRunHoursSummary;
+    },
+    /**
+     * Records activity for an active run session, billing elapsed time. A
+     * downgrade must not strand a running machine, so cleanup is still allowed.
+     */
+    async heartbeatRunSession(userId: string, sessionId: string): Promise<CloudRunHoursSummary> {
+      validateRunSessionId(sessionId);
+      const entitlement = await entitlementFor(userId);
+      return (await query("run-session-activity", {
+        userId,
+        sessionId,
+        ...runHoursSettings(entitlement),
+      })) as CloudRunHoursSummary;
+    },
+    async stopRunSession(userId: string, sessionId: string): Promise<CloudRunHoursSummary> {
+      validateRunSessionId(sessionId);
+      const entitlement = await entitlementFor(userId);
+      return (await query("run-session-stop", {
+        userId,
+        sessionId,
+        ...runHoursSettings(entitlement),
+      })) as CloudRunHoursSummary;
     },
     /** Operator grant; the entry id makes retries idempotent. */
     async grant(
@@ -249,8 +303,19 @@ export function createCloudJobStore(
       userId: string | null;
       planId: string | null;
       providerReference: string | null;
+      runHoursTopupSeconds?: number;
     }): Promise<{ applied: boolean; granted: boolean }> {
-      return (await query("webhook-apply", event)) as { applied: boolean; granted: boolean };
+      const { runHoursTopupSeconds, ...base } = event;
+      if (runHoursTopupSeconds !== undefined) {
+        if (!Number.isSafeInteger(runHoursTopupSeconds) || runHoursTopupSeconds <= 0) {
+          throw new CloudJobError("invalid_amount");
+        }
+        return (await query("webhook-apply", {
+          ...base,
+          runHoursTopupSeconds,
+        })) as { applied: boolean; granted: boolean };
+      }
+      return (await query("webhook-apply", base)) as { applied: boolean; granted: boolean };
     },
     async claim(workerId: string, environmentId: string): Promise<CloudJobLease | null> {
       const selected = environment(environmentId);

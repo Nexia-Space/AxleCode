@@ -21,9 +21,13 @@ export interface BachsCheckoutInput {
   readonly seats: number;
   /**
    * Ad-hoc fixed price for this checkout only (a decimal string like "5.00"),
-   * used for credit top-ups where the buyer chose the amount in our UI.
+   * used for credit and run-hour top-ups where the buyer chooses the amount.
    */
   readonly amount: string | null;
+  /** Ad-hoc purchase purpose echoed back in webhook metadata. */
+  readonly purpose?: "credits" | "run_hours";
+  /** Extra run-hours quantity for `run_hours` checkouts. */
+  readonly hours?: number;
 }
 
 /** `POST {apiUrl}/v1/checkout-sessions` — a hosted checkout. */
@@ -44,7 +48,12 @@ export async function createBachsCheckoutSession(
     ],
     metadata:
       input.amount !== null
-        ? { user_id: input.userId, purpose: "credits", usd: input.amount }
+        ? {
+            user_id: input.userId,
+            purpose: input.purpose ?? "credits",
+            usd: input.amount,
+            ...(input.hours !== undefined ? { hours: String(input.hours) } : {}),
+          }
         : { user_id: input.userId, plan_id: input.planId },
   };
   if (config.successUrl !== null) body.success_url = config.successUrl;
@@ -82,10 +91,12 @@ export interface BachsWebhookEvent {
   readonly userId: string | null;
   readonly planId: string | null;
   readonly providerReference: string | null;
-  /** `"credits"` for one-time top-up checkouts; null for subscriptions. */
+  /** `"credits"` or `"run_hours"` for one-time top-up checkouts; null for subscriptions. */
   readonly purpose: string | null;
   /** The USD amount a credits checkout was created with, from our own metadata. */
   readonly usd: number | null;
+  /** The run-hours quantity a run-hours checkout was created with. */
+  readonly hours: number | null;
   readonly checkoutId: string | null;
   readonly reference: string | null;
 }
@@ -108,7 +119,8 @@ export function readBachsWebhookEvent(payload: unknown): BachsWebhookEvent | nul
       ? (data.metadata as Record<string, unknown>)
       : {};
   const userId =
-    typeof metadata.user_id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u.test(metadata.user_id)
+    typeof metadata.user_id === "string" &&
+    /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u.test(metadata.user_id)
       ? metadata.user_id
       : null;
   const planId =
@@ -125,16 +137,27 @@ export function readBachsWebhookEvent(payload: unknown): BachsWebhookEvent | nul
     typeof metadata.usd === "string" && /^\d{1,7}(?:\.\d{1,2})?$/u.test(metadata.usd)
       ? Number(metadata.usd)
       : null;
+  const hoursCandidate =
+    typeof metadata.hours === "string" && /^\d{1,4}$/u.test(metadata.hours)
+      ? Number(metadata.hours)
+      : typeof metadata.hours === "number"
+        ? metadata.hours
+        : null;
+  const hours =
+    hoursCandidate !== null && Number.isSafeInteger(hoursCandidate) && hoursCandidate > 0
+      ? hoursCandidate
+      : null;
   const reference =
     typeof data.charge_id === "string"
       ? data.charge_id
       : typeof data.payment_id === "string"
         ? data.payment_id
         : null;
-  const providerReference =
-    reference !== null && reference.length <= 256 ? reference : null;
+  const providerReference = reference !== null && reference.length <= 256 ? reference : null;
   const checkoutId =
-    typeof data.checkout_id === "string" && data.checkout_id.length <= 256 ? data.checkout_id : null;
+    typeof data.checkout_id === "string" && data.checkout_id.length <= 256
+      ? data.checkout_id
+      : null;
   const orderReference =
     typeof data.reference === "string" && data.reference.length <= 256 ? data.reference : null;
 
@@ -146,6 +169,7 @@ export function readBachsWebhookEvent(payload: unknown): BachsWebhookEvent | nul
     providerReference,
     purpose,
     usd,
+    hours,
     checkoutId,
     reference: orderReference,
   };

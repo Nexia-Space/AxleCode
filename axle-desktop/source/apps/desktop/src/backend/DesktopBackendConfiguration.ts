@@ -1,3 +1,4 @@
+// @effect-diagnostics globalFetchInEffect:off - a liveness probe, not a request the app should route through HttpClient
 import * as NodeOS from "node:os";
 
 import { parsePersistedServerObservabilitySettings } from "@axle/shared/serverSettings";
@@ -109,6 +110,7 @@ const WSL_SERVER_SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 
 const DaemonRuntimeState = Schema.Struct({
   role: Schema.Literal("daemon"),
+  pid: Schema.optional(Schema.Int),
   port: Schema.Int,
   origin: Schema.String,
   // Older daemons predate this field, so its absence is itself a mismatch.
@@ -117,6 +119,38 @@ const DaemonRuntimeState = Schema.Struct({
 const decodeDaemonRuntimeState = Schema.decodeUnknownEffect(
   Schema.fromJsonString(DaemonRuntimeState),
 );
+
+const DAEMON_PROBE_PATH = "/.well-known/t3/environment";
+const DAEMON_PROBE_TIMEOUT_MS = 1_500;
+
+const processIsAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Whether the daemon recorded in `server-runtime.json` is still answering.
+ *
+ * The runtime file is not removed when a daemon is killed or the machine is
+ * shut down uncleanly, so treating its presence as proof of a live server
+ * leaves the app waiting on a process that is gone and never falling back to
+ * its own backend.
+ */
+const daemonAnswers = (origin: string): Effect.Effect<boolean> =>
+  Effect.promise(async () => {
+    try {
+      const response = await fetch(new URL(DAEMON_PROBE_PATH, origin), {
+        signal: AbortSignal.timeout(DAEMON_PROBE_TIMEOUT_MS),
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  });
 
 const backendChildEnvPatch = (): Record<string, string | undefined> =>
   Object.fromEntries(DESKTOP_BACKEND_ENV_NAMES.map((name) => [name, undefined]));
@@ -698,6 +732,25 @@ export const make = Effect.gen(function* () {
           daemonOrigin: runtime.value.origin,
         },
       );
+      return Option.none();
+    }
+
+    // The runtime file outlives the process that wrote it: a crash, a forced
+    // shutdown, or a manual kill leaves it behind. Attaching anyway produces a
+    // windowless app that keeps retrying a server which will never answer, so
+    // require evidence that the daemon is alive and serving before using it.
+    const daemonPid = runtime.value.pid;
+    if (daemonPid !== undefined && !processIsAlive(daemonPid)) {
+      yield* Effect.logWarning("Ignoring the Axle daemon because its process is gone.", {
+        daemonPid,
+        daemonOrigin: runtime.value.origin,
+      });
+      return Option.none();
+    }
+    if (!(yield* daemonAnswers(runtime.value.origin))) {
+      yield* Effect.logWarning("Ignoring the Axle daemon because it is not answering.", {
+        daemonOrigin: runtime.value.origin,
+      });
       return Option.none();
     }
 

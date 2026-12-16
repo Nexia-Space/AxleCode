@@ -18,7 +18,14 @@ import * as Electron from "electron";
  * the real app from opening - the failure mode that makes a login-time service
  * dangerous.
  */
-export const isDaemonMode = (): boolean => process.env.AXLE_DAEMON === "1";
+export const isDaemonMode = (): boolean => {
+  if (process.env.AXLE_DAEMON === "1") return true;
+  // Windows scheduled tasks and launchd plists cannot always carry an
+  // environment variable, so the subcommand is the portable signal. A user who
+  // types `Axle daemon run` wants the headless server too.
+  const args = process.argv.slice(1);
+  return args.includes("daemon") && args.includes("run");
+};
 
 /**
  * Run the bundled server in a child process and resolve with its exit code.

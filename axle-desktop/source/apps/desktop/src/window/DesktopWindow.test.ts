@@ -227,6 +227,7 @@ function makeTestLayer(input: {
         return { settings: desktopSettings, changed };
       }),
     setServerExposureMode: () => Effect.die("unexpected server exposure update"),
+    setRemoteAccessLifetime: () => Effect.die("unexpected remote access lifetime change"),
     setTailscaleServe: () => Effect.die("unexpected Tailscale Serve update"),
     setUpdateChannel: () => Effect.die("unexpected update channel change"),
     setWslBackendEnabled: () => Effect.die("unexpected WSL backend toggle"),
@@ -569,9 +570,9 @@ describe("DesktopWindow", () => {
         readyToShow();
 
         assert.equal(fakeWindow.unmaximize.mock.calls.length, 1);
-        assert.deepEqual(fakeWindow.setBounds.mock.calls, [[
-          { x: 120, y: 80, width: 1320, height: 880 },
-        ]]);
+        assert.deepEqual(fakeWindow.setBounds.mock.calls, [
+          [{ x: 120, y: 80, width: 1320, height: 880 }],
+        ]);
       }).pipe(Effect.provide(layer));
     }),
   );
@@ -993,10 +994,7 @@ describe("DesktopWindow", () => {
         assert.equal(fakeWindow.loadURL.mock.calls.length, 1);
 
         yield* TestClock.adjust(100);
-        assert.deepEqual(fakeWindow.loadURL.mock.calls, [
-          ["axle-dev://app/"],
-          ["axle-dev://app/"],
-        ]);
+        assert.deepEqual(fakeWindow.loadURL.mock.calls, [["axle-dev://app/"], ["axle-dev://app/"]]);
         assert.equal(fakeWindow.reload.mock.calls.length, 0);
 
         didFailLoad({}, -9, "ERR_UNEXPECTED", "axle-dev://app/", true);

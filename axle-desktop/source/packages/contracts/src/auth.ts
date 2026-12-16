@@ -199,11 +199,19 @@ export const AuthWebSocketTicketResult = Schema.Struct({
 });
 export type AuthWebSocketTicketResult = typeof AuthWebSocketTicketResult.Type;
 
+export const AuthPairingRelayResult = Schema.Struct({
+  url: TrimmedNonEmptyString,
+  token: TrimmedNonEmptyString,
+  expiresAt: Schema.DateTimeUtc,
+});
+export type AuthPairingRelayResult = typeof AuthPairingRelayResult.Type;
+
 export const AuthPairingCredentialResult = Schema.Struct({
   id: TrimmedNonEmptyString,
   credential: TrimmedNonEmptyString,
   label: Schema.optionalKey(TrimmedNonEmptyString),
   expiresAt: Schema.DateTimeUtc,
+  relay: Schema.optionalKey(AuthPairingRelayResult),
 });
 export type AuthPairingCredentialResult = typeof AuthPairingCredentialResult.Type;
 

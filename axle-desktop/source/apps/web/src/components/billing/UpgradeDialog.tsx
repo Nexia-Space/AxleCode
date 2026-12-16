@@ -8,7 +8,7 @@ import { useAccountSnapshot } from "../../account/useAccountSnapshot";
 import { resolveCloudPublicConfig } from "../../cloud/publicConfig";
 import {
   PLAN_ORDER,
-  planTierFromId,
+  billingPlanTierFromId,
   resolvePricingUrl,
   type PlanTier,
 } from "../../entitlements/planCatalog";
@@ -26,6 +26,7 @@ import {
 export type UpgradeReason =
   | "models"
   | "cloud-jobs"
+  | "run-machine"
   | "schedules"
   | "pull-request-reviews"
   | "plugins"
@@ -34,34 +35,39 @@ export type UpgradeReason =
 const REASON_COPY: Record<UpgradeReason, { readonly title: string; readonly description: string }> =
   {
     models: {
-      title: "This model is included with paid plans",
+      title: "This model is included with Pro",
       description:
-        "Paid plans unlock monthly credits, cloud schedules, and higher scheduled-task limits.",
+        "Pro unlocks 2,000 monthly credits, cloud copy of sessions and files, a run machine, and higher scheduled-task limits.",
     },
     "cloud-jobs": {
-      title: "Cloud schedules are part of paid plans",
+      title: "Cloud schedules are part of Pro",
       description:
-        "Cloud schedules run on Axle runners even when this computer is offline, with an included monthly credit bundle.",
+        "Cloud schedules run on Axle runners even when this computer is off, with an included monthly credit bundle.",
+    },
+    "run-machine": {
+      title: "Cloud run machines are part of Pro",
+      description:
+        "Pro includes 60 run hours every month for installs, dev servers, and builds in the cloud, plus paid extra hours when you need more.",
     },
     schedules: {
       title: "You have reached the Free scheduled-task limit",
       description:
-        "Paid plans raise the limit so recurring work can keep running across all of your chats.",
+        "Pro raises the limit so recurring work can keep running across all of your chats.",
     },
     "pull-request-reviews": {
-      title: "Model-assisted pull-request reviews are part of paid plans",
+      title: "Model-assisted pull-request reviews are part of Pro",
       description:
-        "Paid plans review your pull requests with the model of your choice and post the findings back to GitHub.",
+        "Pro reviews your pull requests with the model of your choice and posts the findings back to GitHub.",
     },
     plugins: {
-      title: "Jira, Notion, Slack, and email plugins are part of paid plans",
+      title: "Jira, Notion, Slack, and email plugins are part of Pro",
       description:
-        "GitHub is included on Free. Paid plans unlock the other plugins, monthly credits, and cloud schedules.",
+        "GitHub is included on Free. Pro unlocks the other plugins, monthly credits, run hours, and cloud schedules.",
     },
     "account-menu": {
       title: "Get more out of Axle",
       description:
-        "Paid plans add monthly credits, cloud schedules, higher scheduled-task limits, and pull-request reviews.",
+        "Pro adds 2,000 monthly credits, cloud copy of sessions and files, 10 GB cloud storage, a cloud run machine with 60 hours every month, and pull-request reviews.",
     },
   };
 
@@ -129,6 +135,14 @@ export function describeCheckoutFailure(error: unknown): string {
       return "Billing is not available for this plan yet. Please contact support.";
     case "billing_provider_error":
       return "The payment provider could not start a checkout. Try again shortly.";
+    case "run_hours_not_entitled":
+      return "Extra run hours are available on Pro. Upgrade to Pro to buy more.";
+    case "invalid_hours":
+      return "Enter a whole number of hours between 1 and 500.";
+    case "run_machine_not_entitled":
+      return "Cloud run machines are part of Pro.";
+    case "run_hours_exhausted":
+      return "You have used all of your run hours. Top up or wait for the monthly reset.";
     default:
       break;
   }
@@ -174,6 +188,24 @@ export async function startCreditsCheckout(options: {
   openExternalUrl(session.checkoutUrl);
 }
 
+/** One-time run-hour top-up: whole hours, 1 to 500, priced server-side. */
+export async function startRunHoursCheckout(options: {
+  readonly accountApiUrl: string;
+  readonly hours: number;
+  readonly email: string | null;
+}): Promise<void> {
+  const client = new CloudJobsClient({
+    baseUrl: options.accountApiUrl,
+    getToken: readClerkAccountToken,
+  });
+  const session = await client.createCheckoutSession({
+    plan: "run-hours",
+    hours: options.hours,
+    ...(options.email !== null ? { email: options.email } : {}),
+  });
+  openExternalUrl(session.checkoutUrl);
+}
+
 /** Renders once at the app root; opened through `openUpgradeDialog`. */
 export function UpgradeDialogHost() {
   const state = useSyncExternalStore(
@@ -184,7 +216,7 @@ export function UpgradeDialogHost() {
   const account = useAccountState();
   const { state: accountSnapshot } = useAccountSnapshot();
   const entitlements = resolvedEntitlements(useEntitlements());
-  const currentPlan = planTierFromId(entitlements?.planId ?? null);
+  const currentPlan = billingPlanTierFromId(entitlements?.planId ?? null);
   const pricingUrl = resolvePricingUrl();
   const accountApiUrl = resolveCloudPublicConfig().accountApiUrl;
   const email =
@@ -241,7 +273,7 @@ export function UpgradeDialogHost() {
           </DialogTitle>
           <DialogDescription>{copy.description}</DialogDescription>
         </DialogHeader>
-        <DialogPanel className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" scrollFade={false}>
+        <DialogPanel className="grid gap-3 sm:grid-cols-2" scrollFade={false}>
           {PLAN_ORDER.map((tier) => (
             <PlanCard
               key={tier}
@@ -253,12 +285,12 @@ export function UpgradeDialogHost() {
             />
           ))}
           {checkoutError !== null ? (
-            <p className="text-[11px] leading-4 text-destructive-foreground sm:col-span-2 lg:col-span-4">
+            <p className="text-[11px] leading-4 text-destructive-foreground sm:col-span-2">
               {checkoutError}
             </p>
           ) : null}
           {!checkoutAvailable ? (
-            <p className="text-[11px] leading-4 text-muted-foreground sm:col-span-2 lg:col-span-4">
+            <p className="text-[11px] leading-4 text-muted-foreground sm:col-span-2">
               Paid checkout is not configured in this build.
             </p>
           ) : null}

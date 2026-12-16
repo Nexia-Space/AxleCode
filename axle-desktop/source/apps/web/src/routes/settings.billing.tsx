@@ -33,8 +33,8 @@ function BillingRoutePage() {
             Billing
           </h1>
           <p className="max-w-prose text-sm leading-6 text-muted-foreground">
-            Your plan, monthly credits, and one-time credit packs. Checkouts open in Bachs&apos;s
-            secure hosted page.
+            Your plan, Axle Cloud storage and run hours, monthly credits, and one-time top-ups.
+            Checkouts open in Bachs&apos;s secure hosted page.
           </p>
         </div>
 

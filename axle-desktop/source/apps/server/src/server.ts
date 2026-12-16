@@ -6,6 +6,11 @@ import { FetchHttpClient, HttpRouter, HttpServer } from "effect/unstable/http";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
 
 import * as ServerConfig from "./config.ts";
+import { startRelayConnector } from "./relay/relayConnector.ts";
+import { clearActiveRelay, setActiveRelay } from "./relay/relayRemoteAccess.ts";
+import { makeRelayTokenIssuer } from "./relay/relayTokens.ts";
+import { getOrCreateEnvironmentKeyPairFromSecretStore } from "./cloud/environmentKeys.ts";
+import { publicJwkFromSpki } from "@axle/shared/relayJwt";
 import {
   otlpTracesProxyRouteLayer,
   assetRouteLayer,
@@ -461,6 +466,67 @@ export const makeServerLayer = Layer.unwrap(
           ),
         )
       : Layer.empty;
+    // Remote reachability is on by default: the daemon dials the relay so a
+    // phone can reach this backend without a LAN address or inbound port.
+    // AXLE_RELAY_DISABLED=1 opts out; AXLE_RELAY_URL overrides the host.
+    const relayConnectorLayer = Layer.effectDiscard(
+      Effect.acquireRelease(
+        Effect.gen(function* () {
+          if (process.env.AXLE_RELAY_DISABLED === "1") return null;
+          const relayUrl =
+            process.env.AXLE_RELAY_URL?.trim() || "https://axle-relay.axle-workers.workers.dev";
+          const server = yield* HttpServer.HttpServer;
+          const address = server.address;
+          if (typeof address === "string" || !("port" in address)) return null;
+          const environment = yield* ServerEnvironment.ServerEnvironment;
+          const environmentId = yield* environment.getEnvironmentId;
+          const secrets = yield* ServerSecretStore.ServerSecretStore;
+          const keyPair = yield* getOrCreateEnvironmentKeyPairFromSecretStore(secrets);
+          const publicKey = yield* publicJwkFromSpki(keyPair.publicKey);
+          if (publicKey.x === undefined) return null;
+          const issuer = makeRelayTokenIssuer({
+            privateKey: keyPair.privateKey,
+            jwk: { kty: "OKP", crv: "Ed25519", x: publicKey.x },
+          });
+          const issuedToken =
+            process.env.AXLE_RELAY_TOKEN?.trim() ||
+            (yield* issuer.issue("environment", environmentId, 30 * 24 * 60 * 60).pipe(
+              Effect.tapError((cause) =>
+                Effect.logWarning("Relay token issuance failed", { cause }),
+              ),
+              Effect.orElseSucceed(() => null),
+            ));
+          if (issuedToken === null) return null;
+          const token = issuedToken;
+          setActiveRelay({
+            relayUrl,
+            environmentId,
+            issueClientToken: (ttlSeconds) => issuer.issue("client", environmentId, ttlSeconds),
+          });
+          const connector = startRelayConnector({
+            relayUrl,
+            token,
+            localOrigin: `http://127.0.0.1:${address.port}`,
+            log: (level, message, fields) => {
+              const line = `[relay] ${message}`;
+              if (fields === undefined) {
+                console[level](line);
+              } else {
+                console[level](line, fields);
+              }
+            },
+          });
+          yield* Effect.logInfo("Relay connector started", { environmentId, relayUrl });
+          return { connector, relayUrl, environmentId };
+        }),
+        (active) =>
+          Effect.sync(() => {
+            if (!active) return;
+            active.connector.stop();
+            clearActiveRelay(active.relayUrl, active.environmentId);
+          }),
+      ),
+    );
     const serverApplicationLayer = Layer.mergeAll(
       HttpRouter.serve(makeRoutesLayer, {
         disableLogger: !config.logWebSocketEvents,
@@ -468,6 +534,7 @@ export const makeServerLayer = Layer.unwrap(
       httpListeningLayer,
       runtimeStateLayer,
       tailscaleServeLayer,
+      relayConnectorLayer,
     );
 
     return serverApplicationLayer.pipe(

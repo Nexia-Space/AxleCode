@@ -6,6 +6,7 @@ import {
   CloudJobCreateInput,
   CloudJobEvent,
   CloudJobResponseInput,
+  CloudRunHoursSummary,
 } from "@axle/contracts";
 import type { CloudEnvironmentSummary } from "@axle/contracts";
 import * as Schema from "effect/Schema";
@@ -54,17 +55,20 @@ const decodeEventList = Schema.decodeUnknownSync(
 const decodeBilling = Schema.decodeUnknownSync(CloudBillingView);
 const decodeCheckout = Schema.decodeUnknownSync(CloudCheckoutSession);
 const decodeEnvironmentCatalog = Schema.decodeUnknownSync(CloudEnvironmentCatalog);
+const decodeRunHoursSummary = Schema.decodeUnknownSync(CloudRunHoursSummary);
 
 export type CloudBilling = CloudBillingView;
 export type CloudCheckout = CloudCheckoutSession;
 
 export interface CloudCheckoutRequest {
-  readonly plan: "pro" | "pro-plus" | "ultra" | "credits";
+  readonly plan: "pro" | "pro-plus" | "ultra" | "credits" | "run-hours";
   /** Optional prefilled buyer email; the hosted checkout collects it when absent. */
   readonly email?: string;
   readonly seats?: number;
   /** Required for credit packs: the chosen whole-dollar amount, $5 to $500. */
   readonly usd?: number;
+  /** Required for run-hour top-ups: whole extra hours, 1 to 500. */
+  readonly hours?: number;
 }
 
 export interface CloudJobsEventPage {
@@ -179,6 +183,39 @@ export class CloudJobsClient {
       method: "GET",
       path: "/v1/cloud/billing",
       decode: decodeBilling,
+    });
+  }
+
+  /**
+   * `POST /v1/cloud/run/start` — starts a cloud run machine session and bills
+   * active minutes against the plan's monthly run-hour allowance.
+   */
+  async startRunSession(sessionId: string): Promise<CloudRunHoursSummary> {
+    return this.request({
+      method: "POST",
+      path: "/v1/cloud/run/start",
+      body: { sessionId },
+      decode: decodeRunHoursSummary,
+    });
+  }
+
+  /** `POST /v1/cloud/run/activity` — records activity so the idle auto-stop waits. */
+  async heartbeatRunSession(sessionId: string): Promise<CloudRunHoursSummary> {
+    return this.request({
+      method: "POST",
+      path: "/v1/cloud/run/activity",
+      body: { sessionId },
+      decode: decodeRunHoursSummary,
+    });
+  }
+
+  /** `POST /v1/cloud/run/stop` — stops the session, billing up to now. */
+  async stopRunSession(sessionId: string): Promise<CloudRunHoursSummary> {
+    return this.request({
+      method: "POST",
+      path: "/v1/cloud/run/stop",
+      body: { sessionId },
+      decode: decodeRunHoursSummary,
     });
   }
 

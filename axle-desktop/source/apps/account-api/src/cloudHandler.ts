@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import {
   CloudJobCreateInput,
   CloudJobResponseInput,
+  CloudRunSessionInput,
   CloudScheduleInput,
   CloudWorkerClaimInput,
   CloudWorkerLeaseInput,
@@ -23,6 +24,7 @@ const PINNED_REVISION = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const decodeCreate = Schema.decodeUnknownSync(CloudJobCreateInput);
 const decodeSchedule = Schema.decodeUnknownSync(CloudScheduleInput);
 const decodeResponse = Schema.decodeUnknownSync(CloudJobResponseInput);
+const decodeRunSession = Schema.decodeUnknownSync(CloudRunSessionInput);
 const decodeClaim = Schema.decodeUnknownSync(CloudWorkerClaimInput);
 const decodeLease = Schema.decodeUnknownSync(CloudWorkerLeaseInput);
 const decodeUpdate = Schema.decodeUnknownSync(CloudWorkerUpdateInput);
@@ -130,6 +132,18 @@ export function createCloudRequestHandler(options: {
       if (url.pathname === "/v1/cloud/billing" && request.method === "GET") {
         return json(200, await store.billing(principal.userId));
       }
+      const runRoute = /^\/v1\/cloud\/run\/(start|activity|stop)$/u.exec(url.pathname);
+      if (runRoute) {
+        if (request.method !== "POST") return json(404, { error: "not_found" });
+        if (!config.allowedUserIds.includes(principal.userId))
+          return json(403, { error: "cloud_access_denied" });
+        const input = parse(decodeRunSession, await readJson(request));
+        if (runRoute[1] === "start")
+          return json(200, await store.startRunSession(principal.userId, input.sessionId));
+        if (runRoute[1] === "activity")
+          return json(200, await store.heartbeatRunSession(principal.userId, input.sessionId));
+        return json(200, await store.stopRunSession(principal.userId, input.sessionId));
+      }
       const scheduleRoute =
         /^\/v1\/cloud\/schedules(?:\/([a-zA-Z0-9_-]+)(?:\/(run|runs))?)?$/u.exec(url.pathname);
       if (scheduleRoute) {
@@ -220,20 +234,21 @@ export function createCloudRequestHandler(options: {
       if (error instanceof AccountAuthenticationError || error instanceof AccountSessionAccessError)
         return json(401, { error: "unauthorized" });
       if (error instanceof CloudJobError) {
-        const status =
-          error.code === "not_found"
-            ? 404
-            : ["insufficient_credits", "credit_account_missing"].includes(error.code)
-              ? 402
-              : error.code === "cloud_not_entitled"
-                ? 403
-                : ["capacity_exceeded", "event_limit_exceeded"].includes(error.code)
-                  ? 429
-                  : ["environment_unavailable", "model_unavailable"].includes(error.code)
-                    ? 422
-                    : error.code.startsWith("invalid_")
-                      ? 400
-                      : 409;
+        const status = ["not_found", "run_session_not_found"].includes(error.code)
+          ? 404
+          : ["insufficient_credits", "credit_account_missing", "run_hours_exhausted"].includes(
+                error.code,
+              )
+            ? 402
+            : ["cloud_not_entitled", "run_machine_not_entitled"].includes(error.code)
+              ? 403
+              : ["capacity_exceeded", "event_limit_exceeded"].includes(error.code)
+                ? 429
+                : ["environment_unavailable", "model_unavailable"].includes(error.code)
+                  ? 422
+                  : error.code.startsWith("invalid_")
+                    ? 400
+                    : 409;
         return json(status, { error: error.code });
       }
       // Neither worker capabilities, submitted prompts, nor DB error details are logged.

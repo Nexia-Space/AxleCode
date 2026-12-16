@@ -23,6 +23,9 @@ const DesktopSettingsPatch = Schema.Struct({
   ),
   mainWindowMaximized: Schema.optionalKey(Schema.Boolean),
   serverExposureMode: Schema.optionalKey(Schema.Literals(["local-only", "network-accessible"])),
+  remoteAccessLifetime: Schema.optionalKey(
+    Schema.Literals(["always-on", "until-shutdown", "while-open"]),
+  ),
   tailscaleServeEnabled: Schema.optionalKey(Schema.Boolean),
   tailscaleServePort: Schema.optionalKey(Schema.Number),
   updateChannel: Schema.optionalKey(Schema.Literals(["latest", "nightly"])),
@@ -105,6 +108,7 @@ describe("DesktopSettings", () => {
         mainWindowBounds: null,
         mainWindowMaximized: false,
         serverExposureMode: "local-only",
+        remoteAccessLifetime: "until-shutdown",
         tailscaleServeEnabled: false,
         tailscaleServePort: 443,
         updateChannel: "nightly",
@@ -122,6 +126,7 @@ describe("DesktopSettings", () => {
         const settings = yield* DesktopAppSettings.DesktopAppSettings;
         yield* writeSettingsPatch({
           serverExposureMode: "network-accessible",
+          remoteAccessLifetime: "until-shutdown",
           tailscaleServeEnabled: true,
           tailscaleServePort: 8443,
           updateChannel: "latest",
@@ -132,6 +137,7 @@ describe("DesktopSettings", () => {
           mainWindowBounds: null,
           mainWindowMaximized: false,
           serverExposureMode: "network-accessible",
+          remoteAccessLifetime: "until-shutdown",
           tailscaleServeEnabled: true,
           tailscaleServePort: 8443,
           updateChannel: "latest",
@@ -156,6 +162,10 @@ describe("DesktopSettings", () => {
         assert.isTrue(updateChannel.changed);
         assert.equal(updateChannel.settings.updateChannel, "nightly");
         assert.equal(updateChannel.settings.updateChannelConfiguredByUser, true);
+
+        const lifetime = yield* settings.setRemoteAccessLifetime("while-open");
+        assert.isTrue(lifetime.changed);
+        assert.equal(lifetime.settings.remoteAccessLifetime, "while-open");
       }),
     ),
   );
@@ -198,6 +208,9 @@ describe("DesktopSettings", () => {
         const updateChannel = yield* settings.setUpdateChannel("latest");
         assert.isFalse(updateChannel.changed);
         assert.equal(updateChannel.settings.updateChannelConfiguredByUser, false);
+
+        const lifetime = yield* settings.setRemoteAccessLifetime("until-shutdown");
+        assert.isFalse(lifetime.changed);
       }),
     ),
   );
@@ -238,6 +251,7 @@ describe("DesktopSettings", () => {
           mainWindowBounds: { x: 120, y: 80, width: 1280, height: 900 },
           mainWindowMaximized: false,
           serverExposureMode: "network-accessible",
+          remoteAccessLifetime: "until-shutdown",
           tailscaleServeEnabled: true,
           tailscaleServePort: 8443,
           updateChannel: "latest",
@@ -258,6 +272,7 @@ describe("DesktopSettings", () => {
           mainWindowBounds: { x: 10.5, y: 20, width: 839, height: 620 },
           mainWindowMaximized: true,
           serverExposureMode: "network-accessible",
+          remoteAccessLifetime: "until-shutdown",
         });
 
         const loaded = yield* settings.load;
@@ -296,6 +311,7 @@ describe("DesktopSettings", () => {
         const settings = yield* DesktopAppSettings.DesktopAppSettings;
         yield* writeSettingsPatch({
           serverExposureMode: "local-only",
+          remoteAccessLifetime: "until-shutdown",
           updateChannel: "latest",
         });
 
@@ -303,6 +319,7 @@ describe("DesktopSettings", () => {
           mainWindowBounds: null,
           mainWindowMaximized: false,
           serverExposureMode: "local-only",
+          remoteAccessLifetime: "until-shutdown",
           tailscaleServeEnabled: false,
           tailscaleServePort: 443,
           updateChannel: "nightly",
@@ -322,6 +339,7 @@ describe("DesktopSettings", () => {
         const settings = yield* DesktopAppSettings.DesktopAppSettings;
         yield* writeSettingsPatch({
           serverExposureMode: "local-only",
+          remoteAccessLifetime: "until-shutdown",
           updateChannel: "latest",
           updateChannelConfiguredByUser: true,
         });
@@ -330,6 +348,7 @@ describe("DesktopSettings", () => {
           mainWindowBounds: null,
           mainWindowMaximized: false,
           serverExposureMode: "local-only",
+          remoteAccessLifetime: "until-shutdown",
           tailscaleServeEnabled: false,
           tailscaleServePort: 443,
           updateChannel: "latest",
@@ -356,6 +375,7 @@ describe("DesktopSettings", () => {
           mainWindowBounds: null,
           mainWindowMaximized: false,
           serverExposureMode: "local-only",
+          remoteAccessLifetime: "until-shutdown",
           tailscaleServeEnabled: true,
           tailscaleServePort: 443,
           updateChannel: "latest",

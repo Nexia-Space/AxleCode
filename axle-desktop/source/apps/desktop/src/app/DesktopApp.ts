@@ -11,6 +11,7 @@ import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import { installDesktopIpcHandlers } from "../ipc/DesktopIpcHandlers.ts";
 import { ensureGitHubCliInstalled } from "../ipc/methods/githubCli.ts";
+import { ensureDaemonService } from "../ensureDaemonService.ts";
 import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
@@ -231,6 +232,7 @@ const startup = Effect.gen(function* () {
   const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
   const shellEnvironment = yield* DesktopShellEnvironment.DesktopShellEnvironment;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
+  const desktopWindow = yield* DesktopWindow.DesktopWindow;
   const updates = yield* DesktopUpdates.DesktopUpdates;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
 
@@ -262,6 +264,25 @@ const startup = Effect.gen(function* () {
   // points at it, so re-sync it here rather than leaving the icon frozen at
   // whatever shipped on the day of install.
   yield* refreshLinuxDesktopIntegration();
+
+  // Reconcile the background service before choosing a backend port. If the
+  // daemon is supposed to exist but is not running yet, attaching to a stale
+  // runtime file would start a second backend and leave the phone pointed at
+  // nothing. The splash is shown first so a cold daemon start is not a silent
+  // pause.
+  yield* desktopWindow.showConnectingSplash;
+  const persistedSettings = yield* desktopSettings.get;
+  yield* Effect.promise(() =>
+    ensureDaemonService({
+      dirname: environment.dirname,
+      lifetime: persistedSettings.remoteAccessLifetime,
+      // The daemon is the long-lived listener, so it has to bind the same
+      // interface its own backend would for the chosen exposure mode.
+      host: persistedSettings.serverExposureMode === "network-accessible" ? "0.0.0.0" : "127.0.0.1",
+      runtimeStatePath: environment.path.join(environment.stateDir, "server-runtime.json"),
+    }),
+  );
+
   yield* bootstrap.pipe(Effect.catchCause((cause) => fatalStartupCause("bootstrap", cause)));
 }).pipe(Effect.withSpan("desktop.startup"));
 

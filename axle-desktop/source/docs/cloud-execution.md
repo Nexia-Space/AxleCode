@@ -89,6 +89,9 @@ Authenticated with the user's session; `cloud_access_denied` (403) when the user
 | `DELETE /v1/cloud/schedules/{scheduleId}`         | Delete a schedule; returns `{ deleted }`.                             |
 | `GET /v1/cloud/schedules/{scheduleId}/runs`       | Jobs dispatched by the schedule, newest first.                        |
 | `POST /v1/cloud/schedules/{scheduleId}/run`       | Dispatch a manual run now.                                            |
+| `POST /v1/cloud/run/start`                        | Start a run-machine session (Pro only, one session at a time).        |
+| `POST /v1/cloud/run/activity`                     | Heartbeat an active session; bills elapsed run time.                  |
+| `POST /v1/cloud/run/stop`                         | Stop a session; idempotent after an idle auto-stop.                   |
 
 `POST /v1/cloud/jobs` also accepts a branch, tag, or commit as `sourceRevision`. Branch and tag
 refs are resolved to a pinned commit through the control plane before the job is persisted, so a
@@ -108,20 +111,20 @@ A cloud schedule is self-contained: it stores the repository, branch, prompt, pr
 
 ### Errors
 
-| Error                                                   | Status |
-| ------------------------------------------------------- | ------ |
-| `cloud_not_configured`                                  | 503    |
-| `unauthorized`                                          | 401    |
-| `forbidden`, `cloud_access_denied`                      | 403    |
-| `cloud_not_entitled`                                    | 403    |
-| `insufficient_credits`, `credit_account_missing`        | 402    |
-| `not_found`                                             | 404    |
-| `invalid_*`                                             | 400    |
-| `environment_unavailable`, `model_unavailable`          | 422    |
-| `capacity_exceeded`, `event_limit_exceeded`             | 429    |
-| `source_revision_unavailable`, `schedule_limit_reached` | 409    |
-| any other `CloudJobError` code                          | 409    |
-| `internal_error`                                        | 500    |
+| Error                                                                         | Status |
+| ----------------------------------------------------------------------------- | ------ |
+| `cloud_not_configured`                                                        | 503    |
+| `unauthorized`                                                                | 401    |
+| `forbidden`, `cloud_access_denied`                                            | 403    |
+| `cloud_not_entitled`, `run_machine_not_entitled`, `run_hours_not_entitled`    | 403    |
+| `insufficient_credits`, `credit_account_missing`, `run_hours_exhausted`       | 402    |
+| `not_found`, `run_session_not_found`                                          | 404    |
+| `invalid_*`                                                                   | 400    |
+| `environment_unavailable`, `model_unavailable`                                | 422    |
+| `capacity_exceeded`, `event_limit_exceeded`                                   | 429    |
+| `source_revision_unavailable`, `schedule_limit_reached`, `run_session_active` | 409    |
+| any other `CloudJobError` code                                                | 409    |
+| `internal_error`                                                              | 500    |
 
 ## Worker configuration
 
@@ -190,7 +193,12 @@ Provider credentials live only in the worker host environment (e.g. `ANTHROPIC_A
       "cloudJobsEnabled": false,
       "monthlyCredits": 0,
       "maxConcurrentJobs": 1,
-      "gatewayCredits": 0
+      "gatewayCredits": 0,
+      "cloudCopyEnabled": false,
+      "cloudStorageLimitGb": 0,
+      "runMachineEnabled": false,
+      "monthlyRunHours": 0,
+      "extraRunHoursEnabled": false
     },
     {
       "planId": "pro",
@@ -198,36 +206,30 @@ Provider credentials live only in the worker host environment (e.g. `ANTHROPIC_A
       "monthlyCredits": 120,
       "maxConcurrentJobs": 4,
       "gatewayCredits": 2000,
+      "cloudCopyEnabled": true,
+      "cloudStorageLimitGb": 10,
+      "runMachineEnabled": true,
+      "monthlyRunHours": 60,
+      "extraRunHoursEnabled": true,
       "features": {
         "scheduledTasksMax": 50,
         "pullRequestReviews": true,
         "teamSharing": false
       }
-    },
-    {
-      "planId": "pro-plus",
-      "cloudJobsEnabled": true,
-      "monthlyCredits": 300,
-      "maxConcurrentJobs": 6,
-      "gatewayCredits": 4000
-    },
-    {
-      "planId": "ultra",
-      "cloudJobsEnabled": true,
-      "monthlyCredits": 1000,
-      "maxConcurrentJobs": 8,
-      "gatewayCredits": 10000
     }
   ],
   "defaultPlanId": "free",
   "userPlans": { "user-1": "pro" },
   "creditsPerMinute": 3,
+  "extraRunHoursPriceUsd": 0.5,
   "adminToken": "replace-with-a-32-plus-character-operator-token"
 }
 ```
 
 - `plans[]`: unique plan ids. `cloudJobsEnabled` gates job creation (`cloud_not_entitled`); `monthlyCredits` is granted once per calendar month on first use; `maxConcurrentJobs` caps concurrent work per user (combined with `maxActiveJobsPerUser`, whichever is lower wins).
 - `gatewayCredits` (optional per plan): the monthly hosted-provider allowance applied to the gateway's plan balance when the subscription webhook confirms payment. The gateway sets (not adds) this bucket per subscription month; Free keeps the gateway's 100/day grant instead.
+- `cloudCopyEnabled`, `cloudStorageLimitGb`, `runMachineEnabled`, `monthlyRunHours`, `extraRunHoursEnabled` (optional per plan): Axle Cloud capabilities resolved into `entitlements` and returned by `GET /v1/cloud/billing` as `account.entitlements`. Free omits them (no cloud copy, no storage, no run machine); Pro sets `true`/`10`/`true`/`60`/`true`. Run machines are Pro-only, one session per user at a time, and auto-stop after `RUN_MACHINE_IDLE_TIMEOUT_MINUTES` (10) idle minutes.
+- `extraRunHoursPriceUsd` (optional, default `0.5`): server-side price of one purchased extra run hour. The checkout request never supplies a price.
 - `features` (optional per plan): advisory gates for client surfaces, resolved server-side and exposed through `GET /v1/cloud/billing` as `account.entitlements`. Plans that omit `features` fall back to the closed baseline `{ scheduledTasksMax: 2, pullRequestReviews: false, teamSharing: false }`. `entitlements` is `null` on unmetered deployments, which clients treat as everything unlocked — only a positively resolved plan may gate a feature.
 - `defaultPlanId`: plan for users without an explicit assignment.
 - `userPlans`: optional per-user overrides; values must reference a configured plan.
@@ -243,14 +245,26 @@ Ledger policy — accounting runs in the same database transaction as the job st
 3. **Settle** — on a terminal state the charge is `ceil(runtimeMinutes) * creditsPerMinute`, capped by the reservation, and the remainder is released. Jobs cancelled before any worker claimed them are released in full. Settlement is idempotent.
 4. **Grants** — `POST /v1/cloud/credits/grant` with the `x-axle-admin` header requires the configured `adminToken` (403 otherwise) and a body `{ userId, entryId, amount, note? }`; `entryId` makes retries idempotent.
 
-Routes: `GET /v1/cloud/billing` returns the caller's `{ account: { planId, balance, updatedAt, entitlements }, entries[] }` with the 50 most recent ledger entries.
+Routes: `GET /v1/cloud/billing` returns the caller's `{ account: { planId, balance, updatedAt, entitlements }, entries[] }` with the 50 most recent ledger entries. When the caller has a resolved plan, the response also carries `runHours` (see below).
+
+### Run hours and run sessions
+
+Run-machine usage is metered separately from job credits, in the `axle_run_hour_accounts` collection. Only running time counts; idle time stops the machine.
+
+- **Allowance** — `monthlyRunHours` included hours reset on the first instant of each UTC calendar month. Included hours are consumed first; purchased extra hours (`extraMs`) are drawn down after the included allowance and carry over across months.
+- **One session at a time** — `POST /v1/cloud/run/start` with `{ sessionId }` returns `409 run_session_active` when another session is live and `402 run_hours_exhausted` when nothing remains. Starting requires a Pro plan (`403 run_machine_not_entitled`).
+- **Heartbeat** — `POST /v1/cloud/run/activity` with `{ sessionId }` bills the time since the previous activity and advances the activity marker. Hitting the cap bills the remaining allowance, clears the session, and returns `402 run_hours_exhausted`.
+- **Idle auto-stop** — a session with no activity for `RUN_MACHINE_IDLE_TIMEOUT_MINUTES` (10) minutes is stopped and billed up to the auto-stop instant. `GET /v1/cloud/billing` reconciles idle sessions on read without advancing the activity marker, so polling cannot keep a session alive.
+- **Stop** — `POST /v1/cloud/run/stop` with `{ sessionId }` bills the final window and clears the session. Stopping an already auto-stopped session is idempotent success; a different live session id returns `404 run_session_not_found`.
+- **Surfaces** — `runHours` on the billing view carries `includedHours`, `usedHours`, `remainingHours`, `extraHours`, `warning`, `exhausted`, `resetsAt`, `topupPricePerHourUsd`, and `activeSession`. `warning` turns on at 80% used; clients show remaining hours in the app and warn at that threshold.
+- **Top-ups** — purchased hours are added to `extraMs` through the Bachs webhook (below), never by client request.
 
 ### Self-serve checkout (Bachs)
 
-Paid plans and credit packs are sold through [Bachs](https://app.bachs.io/developer) hosted checkout. Products are configured by id: `AXLE_PRO_BACHS_PRODUCT_ID`, `AXLE_PRO_PLUS_BACHS_PRODUCT_ID` (legacy fallback `AXLE_TEAM_BACHS_PRODUCT_ID`), `AXLE_ULTRA_BACHS_PRODUCT_ID`, and `AXLE_CREDITS_BACHS_PRODUCT_ID`. Checkout is disabled (`billing_not_configured`, 503) until `AXLE_BACHS_API_KEY` and the ids needed for the requested flow are set; credit packs also require the gateway to be configured. The API base URL is derived from the key prefix (`sk_sandbox_...` → `https://sandbox-api.bachs.io`, `sk_live_...` → `https://api.bachs.io`) and can be overridden with `AXLE_BACHS_API_URL`. Optional: `AXLE_BACHS_SUCCESS_URL`, `AXLE_BACHS_CANCEL_URL`, `AXLE_BACHS_PAYMENT_METHOD_TYPES` (comma-separated), and `AXLE_BACHS_WEBHOOK_SECRET` (`whsec_...`) for webhook verification.
+Paid plans and credit packs are sold through [Bachs](https://app.bachs.io/developer) hosted checkout. Products are configured by id: `AXLE_PRO_BACHS_PRODUCT_ID` is required for the Pro subscription; `AXLE_RUN_HOURS_BACHS_PRODUCT_ID` enables extra run-hour top-ups; `AXLE_PRO_PLUS_BACHS_PRODUCT_ID` (legacy fallback `AXLE_TEAM_BACHS_PRODUCT_ID`), `AXLE_ULTRA_BACHS_PRODUCT_ID`, and `AXLE_CREDITS_BACHS_PRODUCT_ID` remain supported for existing accounts but are not sold by the Free/Pro web catalog. Checkout is disabled (`billing_not_configured`, 503) until `AXLE_BACHS_API_KEY` and the ids needed for the requested flow are set; credit packs also require the gateway to be configured. The API base URL is derived from the key prefix (`sk_sandbox_...` → `https://sandbox-api.bachs.io`, `sk_live_...` → `https://api.bachs.io`) and can be overridden with `AXLE_BACHS_API_URL`. Optional: `AXLE_BACHS_SUCCESS_URL`, `AXLE_BACHS_CANCEL_URL`, `AXLE_BACHS_PAYMENT_METHOD_TYPES` (comma-separated), and `AXLE_BACHS_WEBHOOK_SECRET` (`whsec_...`) for webhook verification.
 
-- `POST /v1/billing/checkout` (session-authenticated): body `{ plan: "pro" | "pro-plus" | "ultra", email?, seats? }` (seats 1-100, default 1) for subscriptions, or `{ plan: "credits", usd, email? }` for a one-time top-up. `usd` must be a whole number of cents between $5 and $500 and is priced ad hoc on the "Axle Credits" product (`price_type: fixed`). Creates a Bachs checkout session bound to the authenticated user via metadata and returns `{ checkoutId, checkoutUrl }`. Subscription plans must also exist in `AXLE_BILLING_CONFIG.plans[]` so a sold plan always resolves entitlements; provider failures map to `billing_provider_error` (502).
-- `POST /v1/billing/webhook` (public, the only unauthenticated route): verified against the raw body with HMAC-SHA256 over `{timestamp}.{raw_body}` (`X-Bachs-Signature-V2` `t=...,v1=...`, or the legacy `X-Bachs-Timestamp` + `X-Bachs-Signature` pair), 300-second replay tolerance, multi-`v1` accepted for secret rotation. Invalid deliveries return `invalid_signature` (401). `collection.succeeded` is fulfilled before acknowledgement: a `credits` purpose purchase credits the gateway's **paid** bucket with `usd × 200` credits (the payment event id is the idempotency reference); a subscription payment applies the plan's `gatewayCredits` to the gateway's **plan** bucket and activates the subscription. Duplicate event ids and unrelated event types are acknowledged idempotently. Register the deployed URL plus `/v1/billing/webhook` in the Bachs dashboard and set `AXLE_BACHS_WEBHOOK_SECRET` to that endpoint's signing secret. Delivery failures must be 5xx so Bachs redelivers instead of losing a paid top-up.
+- `POST /v1/billing/checkout` (session-authenticated): body `{ plan: "pro" | "pro-plus" | "ultra", email?, seats? }` (seats 1-100, default 1) for subscriptions, `{ plan: "credits", usd, email? }` for a one-time credit top-up, or `{ plan: "run_hours", hours, email? }` for extra run hours. `usd` must be a whole number of cents between $5 and $500 and is priced ad hoc on the "Axle Credits" product (`price_type: fixed`). `hours` must be an integer from 1 to 500; the price comes from `AXLE_BILLING_CONFIG.extraRunHoursPriceUsd` (default $0.50/hour), never from the request, and the caller must resolve to a plan with `runMachineEnabled` (`403 run_hours_not_entitled` otherwise). Creates a Bachs checkout session bound to the authenticated user via metadata (`purpose`, and `hours` for run-hour top-ups) and returns `{ checkoutId, checkoutUrl }`. Subscription plans must also exist in `AXLE_BILLING_CONFIG.plans[]` so a sold plan always resolves entitlements; provider failures map to `billing_provider_error` (502).
+- `POST /v1/billing/webhook` (public, the only unauthenticated route): verified against the raw body with HMAC-SHA256 over `{timestamp}.{raw_body}` (`X-Bachs-Signature-V2` `t=...,v1=...`, or the legacy `X-Bachs-Timestamp` + `X-Bachs-Signature` pair), 300-second replay tolerance, multi-`v1` accepted for secret rotation. Invalid deliveries return `invalid_signature` (401). `collection.succeeded` is fulfilled before acknowledgement: a `credits` purpose purchase credits the gateway's **paid** bucket with `usd × 200` credits (the payment event id is the idempotency reference); a `run_hours` purpose purchase adds `hours` to the buyer's extra run hours (1-500, event id idempotent, requires `event.userId`); a subscription payment applies the plan's `gatewayCredits` to the gateway's **plan** bucket and activates the subscription. Duplicate event ids and unrelated event types are acknowledged idempotently. Register the deployed URL plus `/v1/billing/webhook` in the Bachs dashboard and set `AXLE_BACHS_WEBHOOK_SECRET` to that endpoint's signing secret. Delivery failures must be 5xx so Bachs redelivers instead of losing a paid top-up.
 - `GET /v1/billing/plan?user_id=...` (internal): authenticated with `Authorization: Bearer <AXLE_INTERNAL_TOKEN>` (timing-safe compare, 401 `invalid_internal_token` otherwise) and returns `{ planId, paid, entitlements }`. This is what the hosted-provider gateway calls to gate paid models; `paid` is true only for `pro`, `pro-plus`, and `ultra`.
 
 Gateway credit application goes through the gateway's `POST /v1/internal/credits` route with `{ user_id, amount, bucket: "paid" | "plan", reference }` (`AXLE_GATEWAY_INTERNAL_URL` is the gateway origin, no `/v1` suffix; the same shared token is set as the gateway's `INTERNAL_API_TOKEN`).

@@ -1,0 +1,14 @@
+name = "axle-relay"
+main = "src/entry.js"
+compatibility_date = "2026-08-31"
+workers_dev = true
+
+# WebSocket hibernation keeps idle environments at ~$0: the Durable Object
+# only wakes when a frame arrives, and the daemon socket survives eviction.
+[[durable_objects.bindings]]
+name = "RELAY_SESSIONS"
+class_name = "RelaySession"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelaySession"]

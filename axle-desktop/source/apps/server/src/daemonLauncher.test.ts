@@ -4,6 +4,10 @@ import {
   DaemonLauncherUnstableError,
   installedCommandFromLaunchdPlist,
   installedCommandFromSystemdUnit,
+  installedHostFromLaunchdPlist,
+  installedHostFromSystemdUnit,
+  installedLifetimeFromLaunchdPlist,
+  installedLifetimeFromSystemdUnit,
   resolveDaemonLauncher,
   type DaemonLauncherEnvironment,
 } from "./daemonLauncher.ts";
@@ -166,5 +170,72 @@ describe("installedCommandFromLaunchdPlist", () => {
 
   it("returns null when ProgramArguments is absent", () => {
     expect(installedCommandFromLaunchdPlist("<plist><dict></dict></plist>")).toBeNull();
+  });
+});
+
+describe("installedLifetimeFromSystemdUnit", () => {
+  it("reads the lifetime the installer records", () => {
+    expect(
+      installedLifetimeFromSystemdUnit(
+        "# AxleLifetime=until-shutdown\n[Unit]\nDescription=Axle desktop daemon\n",
+      ),
+    ).toBe("until-shutdown");
+    expect(installedLifetimeFromSystemdUnit("# AxleLifetime=always-on\n[Unit]\n")).toBe(
+      "always-on",
+    );
+    expect(installedLifetimeFromSystemdUnit("# AxleLifetime=while-open\n[Unit]\n")).toBe(
+      "while-open",
+    );
+  });
+
+  it("returns null for units that predate lifetime support", () => {
+    expect(
+      installedLifetimeFromSystemdUnit("[Unit]\nDescription=Axle desktop daemon\n"),
+    ).toBeNull();
+  });
+
+  it("returns null for an unknown lifetime instead of guessing", () => {
+    expect(installedLifetimeFromSystemdUnit("# AxleLifetime=forever\n[Unit]\n")).toBeNull();
+  });
+});
+
+describe("installedLifetimeFromLaunchdPlist", () => {
+  it("reads the lifetime the installer records", () => {
+    const plist = `<dict>
+  <key>AxleLifetime</key><string>until-shutdown</string>
+  <key>RunAtLoad</key><true/>
+</dict>`;
+    expect(installedLifetimeFromLaunchdPlist(plist)).toBe("until-shutdown");
+  });
+
+  it("returns null when the key is absent or unknown", () => {
+    expect(installedLifetimeFromLaunchdPlist("<dict></dict>")).toBeNull();
+    expect(
+      installedLifetimeFromLaunchdPlist(`<key>AxleLifetime</key><string>sometimes</string>`),
+    ).toBeNull();
+  });
+});
+
+describe("installedHostFromSystemdUnit", () => {
+  it("reads the host the installer records", () => {
+    expect(installedHostFromSystemdUnit("# AxleHost=0.0.0.0\n[Unit]\n")).toBe("0.0.0.0");
+    expect(installedHostFromSystemdUnit("# AxleHost=127.0.0.1\n[Unit]\n")).toBe("127.0.0.1");
+  });
+
+  it("returns null when the host is absent", () => {
+    expect(installedHostFromSystemdUnit("[Unit]\n")).toBeNull();
+    expect(installedHostFromSystemdUnit("# AxleHost=\n[Unit]\n")).toBeNull();
+  });
+});
+
+describe("installedHostFromLaunchdPlist", () => {
+  it("reads the host the installer records", () => {
+    expect(installedHostFromLaunchdPlist(`<key>AxleHost</key><string>0.0.0.0</string>`)).toBe(
+      "0.0.0.0",
+    );
+  });
+
+  it("returns null when the host is absent", () => {
+    expect(installedHostFromLaunchdPlist("<dict></dict>")).toBeNull();
   });
 });

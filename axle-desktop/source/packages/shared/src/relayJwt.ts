@@ -1,4 +1,13 @@
-import { decodeJwt, importPKCS8, importSPKI, jwtVerify, SignJWT, type JWTPayload } from "jose";
+import {
+  decodeJwt,
+  exportJWK,
+  importPKCS8,
+  importSPKI,
+  jwtVerify,
+  SignJWT,
+  type JWK,
+  type JWTPayload,
+} from "jose";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
@@ -61,6 +70,35 @@ export function signRelayJwt(input: {
         .sign(key);
     },
     catch: (cause) => new RelayJwtError({ operation: "sign", typ: input.typ, cause }),
+  });
+}
+
+/**
+ * Signs a relay token whose protected header carries the issuer's public JWK.
+ * The relay pins that JWK on first connect, so later tokens are verified
+ * against the pinned key rather than trusting a key presented by the caller.
+ */
+export function signRelayJwtWithJwk(input: {
+  readonly privateKey: string;
+  readonly jwk: JWK;
+  readonly typ: string;
+  readonly payload: JWTPayload;
+}): Effect.Effect<string, RelayJwtError> {
+  return Effect.tryPromise({
+    try: async () => {
+      const key = await importPKCS8(normalizePem(input.privateKey), "EdDSA");
+      return new SignJWT(input.payload)
+        .setProtectedHeader({ alg: "EdDSA", typ: input.typ, jwk: input.jwk })
+        .sign(key);
+    },
+    catch: (cause) => new RelayJwtError({ operation: "sign", typ: input.typ, cause }),
+  });
+}
+
+export function publicJwkFromSpki(publicKey: string): Effect.Effect<JWK, RelayJwtError> {
+  return Effect.tryPromise({
+    try: async () => exportJWK(await importSPKI(normalizePem(publicKey), "EdDSA")),
+    catch: (cause) => new RelayJwtError({ operation: "verify", typ: "jwks", cause }),
   });
 }
 

@@ -244,6 +244,9 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.invoke(IpcChannels.SET_SERVER_EXPOSURE_MODE_CHANNEL, mode),
   setTailscaleServeEnabled: (input) =>
     ipcRenderer.invoke(IpcChannels.SET_TAILSCALE_SERVE_ENABLED_CHANNEL, input),
+  getRemoteAccessLifetime: () => ipcRenderer.invoke(IpcChannels.GET_REMOTE_ACCESS_LIFETIME_CHANNEL),
+  setRemoteAccessLifetime: (lifetime) =>
+    ipcRenderer.invoke(IpcChannels.SET_REMOTE_ACCESS_LIFETIME_CHANNEL, lifetime),
   getAdvertisedEndpoints: () => ipcRenderer.invoke(IpcChannels.GET_ADVERTISED_ENDPOINTS_CHANNEL),
   getGitHubCliStatus: () => ipcRenderer.invoke(IpcChannels.GITHUB_CLI_STATUS_CHANNEL),
   installGitHubCli: () => ipcRenderer.invoke(IpcChannels.GITHUB_CLI_INSTALL_CHANNEL),
