@@ -158,15 +158,22 @@ async function findRecentRelease() {
   // llama.cpp's stable-looking `latest` release only points at a nightly tag;
   // the actual binaries live on nightly prereleases. Walk the release feed
   // newest-first and take the first build with a runtime for this platform.
-  const payload = await fetchJson(
-    "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15",
-  );
-  if (!Array.isArray(payload)) {
-    throw new Error("GitHub returned an unexpected llama.cpp release list.");
-  }
-  for (const release of payload) {
-    const candidate = releaseFromPayload(release);
-    if (candidate) return candidate;
+  // Some platforms (e.g. macOS x64) stop receiving new builds for a while, so
+  // page further back before giving up.
+  const perPage = 100;
+  const maxPages = 5;
+  for (let page = 1; page <= maxPages; page += 1) {
+    const payload = await fetchJson(
+      `https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=${perPage}&page=${page}`,
+    );
+    if (!Array.isArray(payload)) {
+      throw new Error("GitHub returned an unexpected llama.cpp release list.");
+    }
+    if (payload.length === 0) break;
+    for (const release of payload) {
+      const candidate = releaseFromPayload(release);
+      if (candidate) return candidate;
+    }
   }
   throw new Error(
     "No recent llama.cpp release has a runtime asset for this platform. Set AXLE_LLAMA_CPP_RELEASE_URL to a direct download.",
