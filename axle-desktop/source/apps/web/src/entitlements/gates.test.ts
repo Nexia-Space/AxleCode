@@ -98,6 +98,8 @@ describe("entitlement gates", () => {
     expect(PLAN_ORDER).toEqual(["free", "pro"]);
     expect(PLAN_DISPLAY.pro.price).toBe("$20");
     expect(PLAN_DISPLAY.pro.highlights.join(" ")).toContain("10 GB cloud storage");
+    expect(PLAN_DISPLAY.pro.highlights.join(" ")).not.toContain("2,000 Axle credits");
+    expect(PLAN_DISPLAY.pro.highlights.join(" ")).not.toContain("Axle Offline");
     expect(billingPlanTierFromId("pro")).toBe("pro");
     expect(billingPlanTierFromId("pro-plus")).toBe("pro");
     expect(billingPlanTierFromId("ultra")).toBe("pro");

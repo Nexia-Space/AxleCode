@@ -55,8 +55,6 @@ export const PLAN_DISPLAY: Record<PlanTier, PlanDisplay> = {
       "10 GB cloud storage",
       "Cloud run machine for installs, dev servers, and builds",
       "60 run hours every month, plus paid extra hours",
-      "2,000 Axle credits every month",
-      "Axle Offline Compact and Standard packs",
       "Up to 50 scheduled tasks and model-assisted pull-request reviews",
     ],
   },
