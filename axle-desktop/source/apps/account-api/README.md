@@ -36,9 +36,11 @@ bound to account sessions.
 Usage events remain authenticated, client-reported telemetry. Their aggregation is atomic and
 deduplicates `(userId, eventId)`, but token counts and costs are not authoritative billing values.
 Cloud-job credits are a separate, server-owned ledger (`src/cloudMongo.ts`). Bachs checkout and
-subscription webhooks are handled under `/v1/billing/*`; credits purchased there and the monthly
-plan allowance are applied to the hosted provider gateway's own balance through its internal credit
-route (`src/gateway.ts`), which stays authoritative for model spend. Run-machine hours are a second
+webhooks are handled under `/v1/billing/*`; paid plans are one-time 30-day passes priced from the
+Bachs product catalog (so every one-time corridor enabled on the account can be used), while
+recurring subscription webhooks remain supported. Credits purchased there and the plan allowance are
+applied to the hosted provider gateway's own balance through its internal credit route
+(`src/gateway.ts`), which stays authoritative for model spend. Run-machine hours are a second
 server-owned ledger (`axle_run_hour_accounts`): included monthly hours reset per UTC month, purchased
 extra hours carry over, sessions auto-stop after ten idle minutes, and top-ups arrive only through
 the `run_hours` Bachs webhook.

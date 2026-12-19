@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off cryptoRandomUUID:off
+// @effect-diagnostics nodeBuiltinImport:off cryptoRandomUUID:off globalDate:off
 import * as NodeCrypto from "node:crypto";
 import type { Db } from "mongodb";
 
@@ -104,10 +104,17 @@ export function createCloudEntitlementResolver(
     const subscription = (await query("subscription-get", { userId })) as {
       planId?: unknown;
       status?: unknown;
+      expiresAt?: unknown;
     } | null;
+    const expiresAt = subscription?.expiresAt;
+    const unexpired =
+      expiresAt === undefined ||
+      expiresAt === null ||
+      (typeof expiresAt === "string" && Date.parse(expiresAt) > Date.now());
     if (
       subscription !== null &&
       subscription.status === "active" &&
+      unexpired &&
       typeof subscription.planId === "string" &&
       billing.plans.some((plan) => plan.planId === subscription.planId)
     ) {
@@ -304,8 +311,21 @@ export function createCloudJobStore(
       planId: string | null;
       providerReference: string | null;
       runHoursTopupSeconds?: number;
+      planPassDays?: number;
     }): Promise<{ applied: boolean; granted: boolean }> {
-      const { runHoursTopupSeconds, ...base } = event;
+      const { runHoursTopupSeconds, planPassDays, ...base } = event;
+      if (runHoursTopupSeconds !== undefined && planPassDays !== undefined) {
+        throw new CloudJobError("invalid_request");
+      }
+      if (planPassDays !== undefined) {
+        if (!Number.isSafeInteger(planPassDays) || planPassDays <= 0) {
+          throw new CloudJobError("invalid_request");
+        }
+        return (await query("webhook-apply", {
+          ...base,
+          planPassDays,
+        })) as { applied: boolean; granted: boolean };
+      }
       if (runHoursTopupSeconds !== undefined) {
         if (!Number.isSafeInteger(runHoursTopupSeconds) || runHoursTopupSeconds <= 0) {
           throw new CloudJobError("invalid_amount");

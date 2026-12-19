@@ -377,6 +377,69 @@ describe("cloud Mongo transactions (in-memory replica set)", () => {
     expect((await billed.grant("user-web", { entryId: "topup-1", amount: 50 })).balance).toBe(350);
   });
 
+  it("grants 30-day plan passes that expire and extends active passes idempotently", async () => {
+    const billed = billedStore();
+    const passUser = "user-pass";
+    const subscriptions = db.collection<{
+      _id: string;
+      planId: string;
+      status: string;
+      expiresAt?: Date | null;
+    }>("axle_billing_subscriptions");
+    const passEvent = (eventId: string) => ({
+      eventId,
+      eventType: "collection.succeeded",
+      userId: passUser,
+      planId: "pro",
+      providerReference: `chg_${eventId}`,
+      planPassDays: 30,
+    });
+    const startedAt = Date.now();
+    expect(await billed.applyWebhookEvent(passEvent("evt-pass-1"))).toEqual({
+      applied: true,
+      granted: true,
+    });
+    const first = await subscriptions.findOne({ _id: passUser });
+    expect(first?.status).toBe("active");
+    const firstExpiry = first?.expiresAt?.getTime();
+    expect(firstExpiry).toBeTypeOf("number");
+    expect(firstExpiry! - startedAt).toBeGreaterThanOrEqual(30 * 86_400_000 - 1_000);
+    expect(firstExpiry! - startedAt).toBeLessThanOrEqual(30 * 86_400_000 + 5_000);
+    expect((await billed.billing(passUser)).account.planId).toBe("pro");
+    expect(await billed.applyWebhookEvent(passEvent("evt-pass-1"))).toEqual({
+      applied: false,
+      granted: false,
+    });
+    expect((await subscriptions.findOne({ _id: passUser }))?.expiresAt?.getTime()).toBe(
+      firstExpiry,
+    );
+
+    expect(await billed.applyWebhookEvent(passEvent("evt-pass-2"))).toEqual({
+      applied: true,
+      granted: true,
+    });
+    const extended = await subscriptions.findOne({ _id: passUser });
+    expect(extended?.expiresAt?.getTime()).toBeGreaterThan(firstExpiry! + 29 * 86_400_000);
+
+    await subscriptions.updateOne(
+      { _id: passUser },
+      { $set: { expiresAt: new Date(Date.now() - 1_000) } },
+    );
+    expect((await billed.billing(passUser)).account.planId).toBe("free");
+
+    expect(
+      await billed.applyWebhookEvent({
+        eventId: "evt-sub-1",
+        eventType: "collection.succeeded",
+        userId: passUser,
+        planId: "pro",
+        providerReference: "chg_sub",
+      }),
+    ).toEqual({ applied: true, granted: true });
+    expect((await subscriptions.findOne({ _id: passUser }))?.expiresAt).toBeNull();
+    expect((await billed.billing(passUser)).account.planId).toBe("pro");
+  });
+
   it("starts one run session, bills heartbeat deltas, and stops cleanly", async () => {
     userId = "user-a";
     const billed = billedStore();

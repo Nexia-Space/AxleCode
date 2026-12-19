@@ -33,12 +33,26 @@ export interface BachsCheckoutInput {
   readonly hours?: number;
 }
 
+/** Metadata purpose marking a one-time plan-pass purchase. */
+export const PLAN_PASS_PURPOSE = "plan_pass";
+/** Days of paid access granted by one plan-pass purchase. */
+export const PLAN_PASS_DAYS = 30;
+
+export interface BachsPlanPassCheckoutInput {
+  readonly productId: string;
+  readonly planId: string;
+  readonly userId: string;
+  readonly email: string | null;
+  /** Number of passes; the unit price is multiplied by this quantity. */
+  readonly seats: number;
+}
+
 /** `POST {apiUrl}/v1/checkout-sessions` — a hosted checkout. */
 export async function createBachsCheckoutSession(
   config: BachsConfig,
   input: BachsCheckoutInput,
 ): Promise<{ checkoutId: string; checkoutUrl: string }> {
-  const body: Record<string, unknown> = {
+  const body = withCheckoutOptions(config, {
     ...(input.email !== null ? { customer: { email: input.email } } : {}),
     product_cart: [
       input.amount !== null
@@ -58,11 +72,129 @@ export async function createBachsCheckoutSession(
             ...(input.hours !== undefined ? { hours: String(input.hours) } : {}),
           }
         : { user_id: input.userId, plan_id: input.planId },
+  });
+  return postBachsCheckoutSession(config, body);
+}
+
+export interface BachsProductPrice {
+  readonly currency: string;
+  readonly amount: string;
+  /** Exact local-currency prices configured on the product, when present. */
+  readonly currencyOptions: Readonly<Record<string, string>> | null;
+}
+
+/** Reads a fixed product price so one-time passes stay in sync with the Bachs catalog. */
+export async function readBachsProductPrice(
+  config: BachsConfig,
+  productId: string,
+): Promise<BachsProductPrice> {
+  let response: Response;
+  try {
+    response = await fetch(`${config.apiUrl}/v1/products/${encodeURIComponent(productId)}`, {
+      method: "GET",
+      headers: { authorization: `Bearer ${config.apiKey}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch {
+    throw new BachsApiError(0);
+  }
+  const payload = (await response.json().catch(() => null)) as {
+    error_code?: unknown;
+    price?: unknown;
+  } | null;
+  if (!response.ok) throw new BachsApiError(response.status, readBachsErrorCode(payload));
+  const price = payload?.price;
+  if (price === null || typeof price !== "object" || Array.isArray(price)) {
+    throw new BachsApiError(response.status);
+  }
+  const record = price as Record<string, unknown>;
+  if (
+    record.price_type !== "fixed" ||
+    typeof record.currency !== "string" ||
+    !/^[A-Z]{3}$/u.test(record.currency) ||
+    typeof record.amount !== "string" ||
+    !isBachsAmount(record.amount)
+  ) {
+    throw new BachsApiError(response.status);
+  }
+  const currencyOptions: Record<string, string> = {};
+  if (Array.isArray(record.currency_options)) {
+    for (const entry of record.currency_options) {
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const option = entry as Record<string, unknown>;
+      if (
+        typeof option.currency === "string" &&
+        option.currency !== record.currency &&
+        /^[A-Z]{3}$/u.test(option.currency) &&
+        typeof option.amount === "string" &&
+        isBachsAmount(option.amount)
+      ) {
+        currencyOptions[option.currency] = option.amount;
+      }
+    }
+  }
+  return {
+    currency: record.currency,
+    amount: record.amount,
+    currencyOptions: Object.keys(currencyOptions).length > 0 ? currencyOptions : null,
   };
+}
+
+/**
+ * One-time plan pass checkout.
+ *
+ * Bachs subscriptions only support recurring billing on saved USD cards and
+ * are refused when the account lacks that capability. A raw-priced one-time
+ * checkout is accepted instead and the hosted page can use every one-time
+ * corridor the account has enabled (local cards, bank transfer, OPay, crypto,
+ * and wallets). The webhook grants the plan for `PLAN_PASS_DAYS` days.
+ */
+export async function createBachsPlanPassCheckoutSession(
+  config: BachsConfig,
+  input: BachsPlanPassCheckoutInput,
+): Promise<{ checkoutId: string; checkoutUrl: string }> {
+  const price = await readBachsProductPrice(config, input.productId);
+  const currencyOptions =
+    price.currencyOptions === null
+      ? null
+      : Object.fromEntries(
+          Object.entries(price.currencyOptions).map(([currency, amount]) => [
+            currency,
+            multiplyBachsAmount(amount, input.seats),
+          ]),
+        );
+  const body = withCheckoutOptions(config, {
+    ...(input.email !== null ? { customer: { email: input.email } } : {}),
+    pricing: {
+      currency: price.currency,
+      amount: multiplyBachsAmount(price.amount, input.seats),
+      ...(currencyOptions !== null ? { currency_options: currencyOptions } : {}),
+    },
+    metadata: {
+      user_id: input.userId,
+      plan_id: input.planId,
+      purpose: PLAN_PASS_PURPOSE,
+      ...(input.seats !== 1 ? { seats: String(input.seats) } : {}),
+    },
+  });
+  return postBachsCheckoutSession(config, body);
+}
+
+function withCheckoutOptions(
+  config: BachsConfig,
+  fields: Record<string, unknown>,
+): Record<string, unknown> {
+  const body = { ...fields };
   if (config.successUrl !== null) body.success_url = config.successUrl;
   if (config.cancelUrl !== null) body.cancel_url = config.cancelUrl;
   if (config.paymentMethodTypes !== null) body.payment_method_types = config.paymentMethodTypes;
+  return body;
+}
 
+async function postBachsCheckoutSession(
+  config: BachsConfig,
+  body: Record<string, unknown>,
+): Promise<{ checkoutId: string; checkoutUrl: string }> {
   let response: Response;
   try {
     response = await fetch(`${config.apiUrl}/v1/checkout-sessions`, {
@@ -83,16 +215,34 @@ export async function createBachsCheckoutSession(
     error_code?: unknown;
   } | null;
   if (!response.ok) {
-    const code =
-      typeof payload?.error_code === "string" && /^[A-Za-z0-9_.-]{1,64}$/u.test(payload.error_code)
-        ? payload.error_code
-        : null;
-    throw new BachsApiError(response.status, code);
+    throw new BachsApiError(response.status, readBachsErrorCode(payload));
   }
   if (typeof payload?.checkout_id !== "string" || typeof payload?.checkout_url !== "string") {
     throw new BachsApiError(response.status);
   }
   return { checkoutId: payload.checkout_id, checkoutUrl: payload.checkout_url };
+}
+
+function readBachsErrorCode(payload: unknown): string | null {
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const code = (payload as { error_code?: unknown }).error_code;
+  return typeof code === "string" && /^[A-Za-z0-9_.-]{1,64}$/u.test(code) ? code : null;
+}
+
+function isBachsAmount(value: string): boolean {
+  return /^\d{1,9}(?:\.\d{1,2})?$/u.test(value) && Number(value) > 0;
+}
+
+function multiplyBachsAmount(amount: string, quantity: number): string {
+  if (!Number.isSafeInteger(quantity) || quantity < 1) {
+    throw new Error("Bachs quantity must be a positive integer.");
+  }
+  const match = /^(\d{1,9})(?:\.(\d{1,2}))?$/u.exec(amount);
+  if (match?.[1] === undefined) throw new Error("Bachs returned an invalid amount.");
+  const fraction = (match[2] ?? "").padEnd(2, "0");
+  const minor = BigInt(match[1]) * BigInt(100) + BigInt(fraction);
+  const total = minor * BigInt(quantity);
+  return `${total / BigInt(100)}.${String(total % BigInt(100)).padStart(2, "0")}`;
 }
 
 export interface BachsWebhookEvent {

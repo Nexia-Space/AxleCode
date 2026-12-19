@@ -77,6 +77,15 @@ const runHoursPayload = {
   },
 };
 
+const planPassPayload = {
+  id: "evt_pass_0001",
+  type: "collection.succeeded",
+  data: {
+    charge_id: "chg_pass_0001",
+    metadata: { user_id: "user-b", plan_id: "pro", purpose: "plan_pass" },
+  },
+};
+
 const proEntitlements = {
   planId: "pro",
   cloudJobsEnabled: true,
@@ -261,6 +270,66 @@ describe("billing HTTP routes", () => {
     );
     expect(response?.status).toBe(500);
   });
+  it("applies a one-time plan pass webhook with a 30-day entitlement", async () => {
+    const { store, applyWebhookEvent } = storeMock();
+    handle = createBillingRequestHandler({
+      bachs: bachsFixture,
+      billing: billingConfigFixture,
+      store,
+      gateway: gatewayFixture,
+      internalToken: "internal-secret",
+      authenticate,
+      touchSession,
+      corsOrigin: "*",
+    });
+    stubFetch(() => Response.json({ received: true }));
+    const response = await handle(
+      signedRequest("/v1/billing/webhook", JSON.stringify(planPassPayload)),
+    );
+    expect(response?.status).toBe(200);
+    expect(gatewayCalls).toHaveLength(1);
+    expect(JSON.parse(String(gatewayCalls[0]?.init?.body))).toEqual({
+      user_id: "user-b",
+      amount: 2_000,
+      bucket: "plan",
+      reference: "evt_pass_0001",
+    });
+    expect(applyWebhookEvent).toHaveBeenCalledWith({
+      eventId: "evt_pass_0001",
+      eventType: "collection.succeeded",
+      userId: "user-b",
+      planId: "pro",
+      providerReference: "chg_pass_0001",
+      planPassDays: 30,
+    });
+  });
+  it("rejects plan pass webhooks without a usable user or plan", async () => {
+    const { store, applyWebhookEvent } = storeMock();
+    handle = createBillingRequestHandler({
+      bachs: bachsFixture,
+      billing: billingConfigFixture,
+      store,
+      gateway: gatewayFixture,
+      internalToken: "internal-secret",
+      authenticate,
+      touchSession,
+      corsOrigin: "*",
+    });
+    for (const metadata of [
+      { purpose: "plan_pass" },
+      { user_id: "user-b", purpose: "plan_pass" },
+      { plan_id: "pro", purpose: "plan_pass" },
+    ]) {
+      const payload = {
+        id: `evt_bad_pass_${NodeCrypto.randomUUID()}`,
+        type: "collection.succeeded",
+        data: { charge_id: "chg_bad_pass", metadata },
+      };
+      const response = await handle(signedRequest("/v1/billing/webhook", JSON.stringify(payload)));
+      expect(response?.status).toBe(400);
+    }
+    expect(applyWebhookEvent).not.toHaveBeenCalled();
+  });
   it("applies credit purchases from the echoed USD amount", async () => {
     const { store, applyWebhookEvent } = storeMock();
     handle = createBillingRequestHandler({
@@ -442,13 +511,24 @@ describe("billing HTTP routes", () => {
     expect(credits?.status).toBe(503);
     expect(fetchMock).not.toHaveBeenCalled();
   });
-  it("creates a subscription checkout bound to the session user", async () => {
-    stubFetch(() =>
-      Response.json({
+  it("creates a one-time plan pass checkout from the catalog price", async () => {
+    stubFetch(({ url, init }) => {
+      if (init?.method === "GET") {
+        expect(url).toBe("https://sandbox-api.bachs.io/v1/products/prod_proplus123");
+        return Response.json({
+          price: {
+            price_type: "fixed",
+            currency: "USD",
+            amount: "60.00",
+            currency_options: [{ currency: "NGN", amount: "79999.00" }],
+          },
+        });
+      }
+      return Response.json({
         checkout_id: "chk_1234567890",
         checkout_url: "https://checkout.bachs.io/c/abc",
-      }),
-    );
+      });
+    });
     const response = await handle(
       new Request("https://account.invalid/v1/billing/checkout", {
         method: "POST",
@@ -460,12 +540,24 @@ describe("billing HTTP routes", () => {
       checkoutId: "chk_1234567890",
       checkoutUrl: "https://checkout.bachs.io/c/abc",
     });
-    expect(bachsCalls[0]?.url).toBe("https://sandbox-api.bachs.io/v1/checkout-sessions");
-    expect(JSON.parse(String(bachsCalls[0]?.init?.body))).toMatchObject({
+    expect(bachsCalls).toHaveLength(2);
+    expect(bachsCalls[0]?.url).toBe("https://sandbox-api.bachs.io/v1/products/prod_proplus123");
+    expect(bachsCalls[1]?.url).toBe("https://sandbox-api.bachs.io/v1/checkout-sessions");
+    const body = JSON.parse(String(bachsCalls[1]?.init?.body));
+    expect(body).toEqual({
       customer: { email: "buyer@example.com" },
-      product_cart: [{ product_id: "prod_proplus123", quantity: 1 }],
-      metadata: { user_id: "user-a", plan_id: "pro-plus" },
+      pricing: {
+        currency: "USD",
+        amount: "60.00",
+        currency_options: { NGN: "79999.00" },
+      },
+      metadata: {
+        user_id: "user-a",
+        plan_id: "pro-plus",
+        purpose: "plan_pass",
+      },
     });
+    expect(body.product_cart).toBeUndefined();
   });
   it("creates a credit-pack checkout priced ad hoc at the chosen amount", async () => {
     stubFetch(() =>
@@ -645,14 +737,18 @@ describe("billing HTTP routes", () => {
     expect(await response?.json()).toEqual({ error: "billing_provider_error" });
   });
   it("reports missing payment capabilities separately from transient provider failures", async () => {
-    stubFetch(() =>
-      Response.json(
-        {
-          detail: "Saving a payment method requires a card.",
-          error_code: "CHECKOUT_CANNOT_SAVE_PAYMENT_METHOD",
-        },
-        { status: 400 },
-      ),
+    stubFetch(({ init }) =>
+      init?.method === "GET"
+        ? Response.json({
+            price: { price_type: "fixed", currency: "USD", amount: "20.00" },
+          })
+        : Response.json(
+            {
+              detail: "Saving a payment method requires a card.",
+              error_code: "CHECKOUT_RESTRICTION_LEAVES_NO_PAYMENT_METHOD",
+            },
+            { status: 400 },
+          ),
     );
     const response = await handle(
       new Request("https://account.invalid/v1/billing/checkout", {

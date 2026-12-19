@@ -5,6 +5,9 @@ import { AccountAuthenticationError, type AccountPrincipal } from "./auth.ts";
 import {
   BachsApiError,
   createBachsCheckoutSession,
+  createBachsPlanPassCheckoutSession,
+  PLAN_PASS_DAYS,
+  PLAN_PASS_PURPOSE,
   readBachsWebhookEvent,
   verifyBachsWebhookSignature,
 } from "./bachs.ts";
@@ -137,13 +140,16 @@ export function createBillingRequestHandler(options: {
         }
         const productId = bachs.products[input.plan];
         if (productId === undefined) return json(503, { error: "billing_not_configured" });
-        const session = await createBachsCheckoutSession(bachs, {
+        // Plans are sold as one-time 30-day passes whose price comes from the
+        // Bachs product catalog. Unlike a recurring subscription checkout, a
+        // raw-priced payment can use every one-time corridor enabled on the
+        // Bachs account (local cards, bank transfer, OPay, crypto, wallets).
+        const session = await createBachsPlanPassCheckoutSession(bachs, {
           productId,
           planId: input.plan,
           userId: principal.userId,
           email: input.email,
           seats: input.seats,
-          amount: null,
         });
         return json(200, session);
       }
@@ -287,10 +293,42 @@ async function webhook(
     return json(200, { received: true });
   }
 
+  if (event.purpose === PLAN_PASS_PURPOSE) {
+    // A paid one-time plan pass: grant the plan for PLAN_PASS_DAYS days and
+    // refresh the plan's gateway allowance. Both steps are idempotent on the
+    // event id, so retries after a partial failure complete the remainder.
+    if (event.eventType !== "collection.succeeded") return json(200, { received: true });
+    if (event.userId === null || event.planId === null) {
+      return json(400, { error: "invalid_request" });
+    }
+    if (!store) return json(503, { error: "billing_not_configured" });
+    if (gateway !== null) {
+      const gatewayCredits =
+        billing?.plans.find((plan) => plan.planId === event.planId)?.gatewayCredits ?? 0;
+      if (gatewayCredits > 0) {
+        await applyGatewayCredits(gateway, {
+          userId: event.userId,
+          amount: gatewayCredits,
+          bucket: "plan",
+          reference: event.eventId,
+        });
+      }
+    }
+    await store.applyWebhookEvent({
+      eventId: event.eventId,
+      eventType: event.eventType,
+      userId: event.userId,
+      planId: event.planId,
+      providerReference: event.providerReference,
+      planPassDays: PLAN_PASS_DAYS,
+    });
+    return json(200, { received: true });
+  }
   if (!store) return json(503, { error: "billing_not_configured" });
-  // Subscription payment: set the plan's gateway credit allowance first, then
-  // record the subscription — both idempotent, so a redelivery after a partial
-  // failure completes what is missing without repeating what already applied.
+  // Recurring subscription payment: set the plan's gateway credit allowance
+  // first, then record the subscription — both idempotent, so a redelivery
+  // after a partial failure completes what is missing without repeating what
+  // already applied.
   if (
     event.eventType === "collection.succeeded" &&
     event.userId !== null &&

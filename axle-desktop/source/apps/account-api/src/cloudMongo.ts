@@ -103,6 +103,8 @@ interface BillingSubscriptionDoc {
   status: string;
   provider: string;
   providerReference: string | null;
+  /** End of a prepaid plan pass; null for recurring subscriptions. */
+  expiresAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -265,6 +267,7 @@ interface WebhookArgs {
   planId: string | null;
   providerReference: string | null;
   runHoursTopupSeconds?: number;
+  planPassDays?: number;
 }
 
 /**
@@ -1080,6 +1083,8 @@ export function createCloudQuery(db: Db): CloudQuery {
       return {
         planId: subscription.planId,
         status: subscription.status,
+        expiresAt:
+          subscription.expiresAt instanceof Date ? subscription.expiresAt.toISOString() : null,
         updatedAt: (subscription.updatedAt as Date).toISOString(),
       };
     }
@@ -1095,6 +1100,15 @@ export function createCloudQuery(db: Db): CloudQuery {
       if (a.runHoursTopupSeconds !== undefined && a.userId === null) {
         throw new CloudJobError("invalid_request");
       }
+      if (
+        a.planPassDays !== undefined &&
+        (!Number.isSafeInteger(a.planPassDays) || a.planPassDays <= 0)
+      ) {
+        throw new CloudJobError("invalid_request");
+      }
+      if (a.planPassDays !== undefined && (a.userId === null || a.planId === null)) {
+        throw new CloudJobError("invalid_request");
+      }
       return runTransaction(db, async (session) => {
         const inserted = await billingEvents.updateOne(
           { _id: a.eventId },
@@ -1104,6 +1118,24 @@ export function createCloudQuery(db: Db): CloudQuery {
         if ((inserted.upsertedCount ?? 0) === 0) return { applied: false, granted: false };
         if (a.eventType === "collection.succeeded" && a.userId !== null && a.planId !== null) {
           const now = new Date();
+          let expiresAt: Date | null = null;
+          if (a.planPassDays !== undefined) {
+            const existing = await subscriptions.findOne({ _id: a.userId }, { session });
+            const existingExpiry = existing?.expiresAt;
+            const samePlanActive = existing?.status === "active" && existing.planId === a.planId;
+            // An open-ended active subscription on the same plan already grants
+            // access; do not downgrade it to a timed pass. Otherwise extend an
+            // unexpired pass, or start from now when expired or on another plan.
+            if (!(samePlanActive && existingExpiry == null)) {
+              const baseMs =
+                samePlanActive &&
+                existingExpiry instanceof Date &&
+                existingExpiry.getTime() > now.getTime()
+                  ? existingExpiry.getTime()
+                  : now.getTime();
+              expiresAt = new Date(baseMs + a.planPassDays * 24 * 60 * 60 * 1000);
+            }
+          }
           await subscriptions.updateOne(
             { _id: a.userId },
             {
@@ -1112,6 +1144,7 @@ export function createCloudQuery(db: Db): CloudQuery {
                 status: "active",
                 provider: "bachs",
                 providerReference: a.providerReference,
+                expiresAt,
                 updatedAt: now,
               },
               $setOnInsert: { createdAt: now },

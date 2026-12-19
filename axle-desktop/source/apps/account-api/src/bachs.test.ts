@@ -3,7 +3,10 @@ import * as NodeCrypto from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   BachsApiError,
+  PLAN_PASS_PURPOSE,
   createBachsCheckoutSession,
+  createBachsPlanPassCheckoutSession,
+  readBachsProductPrice,
   readBachsWebhookEvent,
   verifyBachsWebhookSignature,
 } from "./bachs.ts";
@@ -315,6 +318,127 @@ describe("Bachs checkout sessions", () => {
         hours: "10",
       },
     });
+  });
+  it("prices a one-time plan pass from the product catalog with local currency options", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "GET") {
+        expect(String(input)).toBe("https://sandbox-api.bachs.io/v1/products/prod_pro123");
+        return Response.json({
+          price: {
+            price_type: "fixed",
+            currency: "USD",
+            amount: "20.00",
+            currency_options: [
+              { currency: "NGN", amount: "26999.00" },
+              { currency: "USD", amount: "20.00" },
+              { currency: "EUR", amount: "0" },
+            ],
+          },
+        });
+      }
+      return Response.json({
+        checkout_id: "chk_pass_1",
+        checkout_url: "https://checkout.bachs.io/c/pass",
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const session = await createBachsPlanPassCheckoutSession(
+      {
+        ...config,
+        successUrl: "https://axle.invalid/payment/success",
+        paymentMethodTypes: ["NGN_CARD", "CRYPTO"],
+      },
+      {
+        productId: "prod_pro123",
+        planId: "pro",
+        userId: "user_2abc",
+        email: "buyer@example.com",
+        seats: 2,
+      },
+    );
+    expect(session).toEqual({
+      checkoutId: "chk_pass_1",
+      checkoutUrl: "https://checkout.bachs.io/c/pass",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [, getInit] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(getInit.method).toBe("GET");
+    expect((getInit.headers as Record<string, string>).authorization).toBe(
+      "Bearer sk_sandbox_test123",
+    );
+    const [postUrl, postInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(postUrl).toBe("https://sandbox-api.bachs.io/v1/checkout-sessions");
+    expect(JSON.parse(String(postInit.body))).toEqual({
+      customer: { email: "buyer@example.com" },
+      pricing: {
+        currency: "USD",
+        amount: "40.00",
+        currency_options: { NGN: "53998.00" },
+      },
+      metadata: {
+        user_id: "user_2abc",
+        plan_id: "pro",
+        purpose: PLAN_PASS_PURPOSE,
+        seats: "2",
+      },
+      success_url: "https://axle.invalid/payment/success",
+      payment_method_types: ["NGN_CARD", "CRYPTO"],
+    });
+  });
+  it("omits currency_options when a product only has a base price", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "GET"
+        ? Response.json({
+            price: { price_type: "fixed", currency: "USD", amount: "20.00" },
+          })
+        : Response.json({
+            checkout_id: "chk_pass_base",
+            checkout_url: "https://checkout.bachs.io/c/base",
+          }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await createBachsPlanPassCheckoutSession(config, {
+      productId: "prod_pro123",
+      planId: "pro",
+      userId: "user_2abc",
+      email: null,
+      seats: 1,
+    });
+    const [, postInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(postInit.body))).toEqual({
+      pricing: { currency: "USD", amount: "20.00" },
+      metadata: { user_id: "user_2abc", plan_id: "pro", purpose: PLAN_PASS_PURPOSE },
+    });
+  });
+  it("rejects malformed product prices and maps catalog errors without leaking bodies", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          { error_code: "PRODUCT_NOT_FOUND", detail: "internal detail" },
+          { status: 404 },
+        ),
+      ),
+    );
+    const missing = await readBachsProductPrice(config, "prod_pro123").catch(
+      (caught: unknown) => caught,
+    );
+    expect(missing).toMatchObject({ status: 404, code: "PRODUCT_NOT_FOUND" });
+    expect((missing as Error).message).not.toContain("internal detail");
+
+    for (const price of [
+      { price_type: "custom", currency: "USD", amount: "20.00" },
+      { price_type: "fixed", currency: "usd", amount: "20.00" },
+      { price_type: "fixed", currency: "USD", amount: "0" },
+    ]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json({ price })),
+      );
+      await expect(readBachsProductPrice(config, "prod_pro123")).rejects.toBeInstanceOf(
+        BachsApiError,
+      );
+    }
   });
   it("includes optional redirect and corridor fields when configured", async () => {
     const fetchMock = vi.fn(

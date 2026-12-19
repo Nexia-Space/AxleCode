@@ -47,7 +47,7 @@ export const PLAN_DISPLAY: Record<PlanTier, PlanDisplay> = {
     tier: "pro",
     name: "Pro",
     price: "$20",
-    priceUnit: "per month",
+    priceUnit: "for 30 days",
     tagline: "Keep working from your phone, even when your laptop is off.",
     highlights: [
       "PWA access from your phone with this laptop off",
@@ -62,7 +62,7 @@ export const PLAN_DISPLAY: Record<PlanTier, PlanDisplay> = {
     tier: "pro-plus",
     name: "Pro+",
     price: "$60",
-    priceUnit: "per month",
+    priceUnit: "for 30 days",
     tagline: "Heavier work, longer runs, more of everything.",
     highlights: [
       "Everything in Pro",
@@ -76,7 +76,7 @@ export const PLAN_DISPLAY: Record<PlanTier, PlanDisplay> = {
     tier: "ultra",
     name: "Ultra",
     price: "$200",
-    priceUnit: "per month",
+    priceUnit: "for 30 days",
     tagline: "The whole engine, with the limits taken off.",
     highlights: [
       "Everything in Pro+",
