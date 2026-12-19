@@ -25,16 +25,78 @@ It runs locally on your computer and works with the models you already use. Your
 
 ## Features
 
-- **Agentic coding** — Reads across files, searches the codebase, edits code, runs commands, and iterates until the task is done.
-- **Bring your own models** — Connect OpenAI, Anthropic, Google Gemini, OpenRouter, xAI, Mistral, DeepSeek, Groq, Fireworks, Cerebras, Ollama, Ollama Cloud, or any OpenAI-compatible endpoint.
-- **Plan first, then act** — Use a read-only Plan mode to think through the approach before making changes.
-- **Approvals you control** — Choose when Axle may run commands or edit files, with Full access available when you want it.
-- **Projects and persistent threads** — Keep conversations organized by project, saved locally, searchable, and ready to resume.
-- **Pull requests and reviews** — Browse pull requests, follow diffs, and leave model-assisted reviews without leaving the app.
-- **Cloud jobs and schedules** — Hand off long-running work to Axle Cloud, run installs and builds on cloud run machines, and schedule recurring tasks.
-- **Plugins and MCP** — Extend Axle with plugins and MCP servers to connect tools like GitHub, issues, docs, and more.
-- **Remote access** — Reach your projects from another device over your local network, Tailscale, or mobile.
-- **Light and dark themes** — A focused workspace that fits your setup.
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 🤖 Agentic coding
+Reads across files, searches the codebase, edits code, runs commands, and iterates until the task is done.
+
+</td>
+<td width="50%" valign="top">
+
+### 🔑 Bring your own models
+Connect OpenAI, Anthropic, Google Gemini, OpenRouter, xAI, Mistral, DeepSeek, Groq, Fireworks, Cerebras, Ollama, or any OpenAI-compatible endpoint.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 🗺️ Plan first, then act
+Use a read-only Plan mode to think through the approach before making changes.
+
+</td>
+<td width="50%" valign="top">
+
+### 🛡️ Approvals you control
+Choose when Axle may run commands or edit files, with Full access available when you want it.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 📁 Projects and threads
+Keep conversations organized by project, saved locally, searchable, and ready to resume.
+
+</td>
+<td width="50%" valign="top">
+
+### 🔀 Pull requests and reviews
+Browse pull requests, follow diffs, and leave model-assisted reviews without leaving the app.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### ☁️ Cloud jobs and schedules
+Hand off long-running work to Axle Cloud, run installs and builds on cloud run machines, and schedule recurring tasks.
+
+</td>
+<td width="50%" valign="top">
+
+### 🧩 Plugins and MCP
+Extend Axle with plugins and MCP servers to connect tools like GitHub, issues, docs, and more.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 📱 Remote access
+Reach your projects from another device over your local network, Tailscale, or mobile.
+
+</td>
+<td width="50%" valign="top">
+
+### 🌗 Light and dark themes
+A focused workspace that fits your setup.
+
+</td>
+</tr>
+</table>
 
 ## Example prompts
 
@@ -60,9 +122,12 @@ No project is required to start. Add folders whenever you want Axle to work insi
 ## Releases
 
 ```bash
-git tag v1.1.65
-git push origin v1.1.65
+./scripts/release.sh          # next patch, e.g. 1.2.3 -> 1.2.4
+./scripts/release.sh minor    # 1.2.3 -> 1.3.0
+./scripts/release.sh major    # 1.2.3 -> 2.0.0
 ```
+
+The script reads the highest existing tag and increments from it, so the version is never chosen by hand. It refuses to tag a dirty tree, a branch other than `main`, or commits that are not pushed yet. Add `--dry-run` to see the next version without tagging.
 
 Pushing a `v*` tag runs the **Build Axle Desktop** workflow, which builds the Windows, macOS, and Linux installers and publishes them to a GitHub Release. See the [release process](axle-desktop/source/docs/operations/release.md) for maintainer details.
 
