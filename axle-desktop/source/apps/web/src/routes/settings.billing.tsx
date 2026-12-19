@@ -4,7 +4,7 @@ import { BillingPlanSection } from "../components/account/BillingSection";
 
 /**
  * Billing lives in the Settings sidebar. Enforcement stays server-side; this
- * page presents the plan catalog, Axle Cloud usage, and hosted checkout.
+ * page presents the plan catalog and hosted checkout.
  */
 function BillingRoutePage() {
   return (
@@ -15,8 +15,7 @@ function BillingRoutePage() {
             Billing
           </h1>
           <p className="max-w-prose text-sm leading-6 text-muted-foreground">
-            Your plan, Axle Cloud storage and run hours, and extra run-hour top-ups. Checkouts open
-            in Bachs&apos;s secure hosted page.
+            Your plan and checkout. Checkouts open in Bachs&apos;s secure hosted page.
           </p>
         </div>
 
