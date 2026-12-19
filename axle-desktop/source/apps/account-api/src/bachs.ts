@@ -5,10 +5,13 @@ import type { BachsConfig } from "./bachsConfig.ts";
 
 export class BachsApiError extends Error {
   readonly status: number;
-  constructor(status: number) {
-    super(`Bachs request failed (${status}).`);
+  /** Machine-readable provider error code when the response carried one. */
+  readonly code: string | null;
+  constructor(status: number, code: string | null = null) {
+    super(`Bachs request failed (${status}${code === null ? "" : ` ${code}`}).`);
     this.name = "BachsApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -77,8 +80,15 @@ export async function createBachsCheckoutSession(
   const payload = (await response.json().catch(() => null)) as {
     checkout_id?: unknown;
     checkout_url?: unknown;
+    error_code?: unknown;
   } | null;
-  if (!response.ok) throw new BachsApiError(response.status);
+  if (!response.ok) {
+    const code =
+      typeof payload?.error_code === "string" && /^[A-Za-z0-9_.-]{1,64}$/u.test(payload.error_code)
+        ? payload.error_code
+        : null;
+    throw new BachsApiError(response.status, code);
+  }
   if (typeof payload?.checkout_id !== "string" || typeof payload?.checkout_url !== "string") {
     throw new BachsApiError(response.status);
   }

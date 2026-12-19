@@ -133,12 +133,14 @@ export function describeCheckoutFailure(error: unknown): string {
       return "Your sign-in has expired. Sign out and back in, then try again.";
     case "billing_not_configured":
       return "Billing is not available for this plan yet. Please contact support.";
+    case "billing_payment_method_unavailable":
+      return "Card checkout is not available yet. Please contact support to enable payments.";
     case "billing_provider_error":
       return "The payment provider could not start a checkout. Try again shortly.";
     case "run_hours_not_entitled":
       return "Extra run hours are available on Pro. Upgrade to Pro to buy more.";
     case "invalid_hours":
-      return "Enter a whole number of hours between 1 and 500.";
+      return "Enter at least 2 hours, up to 500.";
     case "run_machine_not_entitled":
       return "Cloud run machines are part of Pro.";
     case "run_hours_exhausted":
@@ -188,7 +190,7 @@ export async function startCreditsCheckout(options: {
   openExternalUrl(session.checkoutUrl);
 }
 
-/** One-time run-hour top-up: whole hours, 1 to 500, priced server-side. */
+/** One-time run-hour top-up, priced server-side (at least $1.00, up to 500 hours). */
 export async function startRunHoursCheckout(options: {
   readonly accountApiUrl: string;
   readonly hours: number;

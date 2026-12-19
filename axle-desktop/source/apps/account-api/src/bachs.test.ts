@@ -350,6 +350,46 @@ describe("Bachs checkout sessions", () => {
       payment_method_types: ["USD_CARD"],
     });
   });
+  it("preserves the provider error code without leaking the response body", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          {
+            detail: "internal provider detail",
+            error_code: "CHECKOUT_CANNOT_SAVE_PAYMENT_METHOD",
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+    const error = await createBachsCheckoutSession(config, {
+      productId: "prod_pro123",
+      planId: "pro",
+      userId: "user_2abc",
+      email: "buyer@example.com",
+      seats: 1,
+      amount: null,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(BachsApiError);
+    expect(error).toMatchObject({ status: 400, code: "CHECKOUT_CANNOT_SAVE_PAYMENT_METHOD" });
+    expect((error as Error).message).not.toContain("internal provider detail");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error_code: "not a valid code!" }, { status: 400 })),
+    );
+    await expect(
+      createBachsCheckoutSession(config, {
+        productId: "prod_pro123",
+        planId: "pro",
+        userId: "user_2abc",
+        email: "buyer@example.com",
+        seats: 1,
+        amount: null,
+      }),
+    ).rejects.toMatchObject({ status: 400, code: null });
+  });
   it("maps provider failures to typed errors without leaking bodies", async () => {
     vi.stubGlobal(
       "fetch",

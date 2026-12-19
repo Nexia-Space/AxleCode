@@ -67,7 +67,7 @@ export interface CloudCheckoutRequest {
   readonly seats?: number;
   /** Required for credit packs: the chosen whole-dollar amount, $5 to $500. */
   readonly usd?: number;
-  /** Required for run-hour top-ups: whole extra hours, 1 to 500. */
+  /** Required for run-hour top-ups: whole extra hours, 1 to 500 ($1.00 checkout minimum). */
   readonly hours?: number;
 }
 

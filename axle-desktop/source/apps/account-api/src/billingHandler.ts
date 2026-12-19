@@ -20,9 +20,26 @@ const PAID_PLAN_IDS: ReadonlySet<string> = new Set(PURCHASABLE_PLANS);
 /** Credit packs start at $5 and are capped far above anything a browser should send. */
 const MIN_TOPUP_USD = 5;
 const MAX_TOPUP_USD = 500;
+/** Bachs rejects USD checkouts below $1.00, including fixed-price top-ups. */
+const MIN_BACHS_CHECKOUT_USD = 1;
 /** Extra run-hour packs are bounded so a single checkout stays a sane amount. */
 const MIN_TOPUP_RUN_HOURS = 1;
 const MAX_TOPUP_RUN_HOURS = 500;
+/**
+ * Provider errors that mean the Bachs account cannot offer a required payment
+ * method (most often a subscription checkout without active USD card
+ * capability). Retrying cannot fix these; the store owner must enable them.
+ */
+const PAYMENT_METHOD_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
+  "ACCOUNT_NOT_ACTIVATED",
+  "ACCOUNT_PAYMENT_METHODS_RESTRICTED",
+  "BASE_CURRENCY_NOT_ENABLED",
+  "CHECKOUT_CANNOT_SAVE_PAYMENT_METHOD",
+  "CHECKOUT_HAS_NO_PAYMENT_METHOD",
+  "CHECKOUT_RESTRICTION_LEAVES_NO_PAYMENT_METHOD",
+  "PAYMENT_METHOD_NOT_ENABLED",
+  "SUBSCRIPTION_METHOD_NOT_SUPPORTED",
+]);
 
 /**
  * Billing routes: authenticated checkout creation against Bachs (subscription
@@ -94,11 +111,12 @@ export function createBillingRequestHandler(options: {
           if (productId === undefined || !billing || !store) {
             return json(503, { error: "billing_not_configured" });
           }
+          const price = Math.round(input.hours * extraRunHoursPriceUsd(billing) * 100) / 100;
+          if (price < MIN_BACHS_CHECKOUT_USD) throw new CloudJobError("invalid_hours");
           const account = await store.billing(principal.userId);
           if (account.account.entitlements?.extraRunHoursEnabled !== true) {
             return json(403, { error: "run_hours_not_entitled" });
           }
-          const price = Math.round(input.hours * extraRunHoursPriceUsd(billing) * 100) / 100;
           const session = await createBachsCheckoutSession(bachs, {
             productId,
             planId: "run-hours",
@@ -159,7 +177,10 @@ export function createBillingRequestHandler(options: {
         return json(401, { error: "unauthorized" });
       }
       if (error instanceof BachsApiError) {
-        console.error("Bachs checkout failed", { status: error.status });
+        console.error("Bachs checkout failed", { status: error.status, code: error.code });
+        if (error.code !== null && PAYMENT_METHOD_UNAVAILABLE_CODES.has(error.code)) {
+          return json(503, { error: "billing_payment_method_unavailable" });
+        }
         return json(502, { error: "billing_provider_error" });
       }
       if (error instanceof CloudJobError) {

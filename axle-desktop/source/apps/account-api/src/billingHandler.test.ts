@@ -395,6 +395,7 @@ describe("billing HTTP routes", () => {
       { plan: "credits" },
       { plan: "run-hours" },
       { plan: "run-hours", hours: 0 },
+      { plan: "run-hours", hours: 1 },
       { plan: "run-hours", hours: 501 },
       { plan: "run-hours", hours: 1.5 },
       { plan: "run-hours", hours: "10" },
@@ -535,6 +536,65 @@ describe("billing HTTP routes", () => {
       },
     });
   });
+  it("requires run-hour top-ups to meet the provider's $1.00 checkout minimum", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { store } = storeMock({ entitlementsFor: () => proEntitlements });
+    const request = {
+      method: "POST",
+      body: JSON.stringify({ plan: "run-hours", hours: 1 }),
+    };
+
+    // The default $0.50/hour price makes one hour a $0.50 checkout, which Bachs refuses.
+    const defaultHandler = createBillingRequestHandler({
+      bachs: bachsFixture,
+      billing: billingConfigFixture,
+      store,
+      gateway: gatewayFixture,
+      internalToken: "internal-secret",
+      authenticate,
+      touchSession,
+      corsOrigin: "*",
+    });
+    const belowMinimum = await defaultHandler(
+      new Request("https://account.invalid/v1/billing/checkout", request),
+    );
+    expect(belowMinimum?.status).toBe(400);
+    expect(await belowMinimum?.json()).toEqual({ error: "invalid_hours" });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // If the configured hourly price is $1.00 or more, one hour is valid.
+    stubFetch(() =>
+      Response.json({
+        checkout_id: "chk_hours_min",
+        checkout_url: "https://checkout.bachs.io/c/min",
+      }),
+    );
+    const dollarHandler = createBillingRequestHandler({
+      bachs: bachsFixture,
+      billing: { ...billingConfigFixture, extraRunHoursPriceUsd: 1 },
+      store,
+      gateway: gatewayFixture,
+      internalToken: "internal-secret",
+      authenticate,
+      touchSession,
+      corsOrigin: "*",
+    });
+    const accepted = await dollarHandler(
+      new Request("https://account.invalid/v1/billing/checkout", request),
+    );
+    expect(accepted?.status).toBe(200);
+    expect(JSON.parse(String(bachsCalls[0]?.init?.body))).toMatchObject({
+      product_cart: [
+        {
+          product_id: "prod_runhours123",
+          quantity: 1,
+          pricing: { price_type: "fixed", amount: "1.00" },
+        },
+      ],
+      metadata: { purpose: "run_hours", usd: "1.00", hours: "1" },
+    });
+  });
   it("refuses run-hour top-ups without the Pro entitlement or a configured product", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
@@ -583,6 +643,25 @@ describe("billing HTTP routes", () => {
     );
     expect(response?.status).toBe(502);
     expect(await response?.json()).toEqual({ error: "billing_provider_error" });
+  });
+  it("reports missing payment capabilities separately from transient provider failures", async () => {
+    stubFetch(() =>
+      Response.json(
+        {
+          detail: "Saving a payment method requires a card.",
+          error_code: "CHECKOUT_CANNOT_SAVE_PAYMENT_METHOD",
+        },
+        { status: 400 },
+      ),
+    );
+    const response = await handle(
+      new Request("https://account.invalid/v1/billing/checkout", {
+        method: "POST",
+        body: JSON.stringify({ plan: "pro" }),
+      }),
+    );
+    expect(response?.status).toBe(503);
+    expect(await response?.json()).toEqual({ error: "billing_payment_method_unavailable" });
   });
   it("serves the internal plan lookup for the gateway", async () => {
     const { store } = storeMock({ planFor: (userId) => (userId === "user-a" ? "pro" : "free") });
