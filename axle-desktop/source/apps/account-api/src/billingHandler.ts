@@ -1,6 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off
-import * as NodeCrypto from "node:crypto";
-
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off
 import { AccountAuthenticationError, type AccountPrincipal } from "./auth.ts";
 import {
   BachsApiError,
@@ -10,12 +8,20 @@ import {
   PLAN_PASS_PURPOSE,
   readBachsWebhookEvent,
   verifyBachsWebhookSignature,
+  type BachsWebhookEvent,
 } from "./bachs.ts";
 import type { BachsConfig } from "./bachsConfig.ts";
 import { extraRunHoursPriceUsd, type BillingConfig } from "./billingConfig.ts";
 import { CloudJobError, type CloudJobStore } from "./cloudStore.ts";
+import {
+  formatPlanName,
+  sendEmailBestEffort,
+  type EmailService,
+  type PurchaseReceiptData,
+} from "./email.ts";
 import { AccountSessionAccessError } from "./errors.ts";
 import { applyGatewayCredits, CREDITS_PER_USD, type GatewayCreditsConfig } from "./gateway.ts";
+import { matchesInternalToken } from "./internalAuth.ts";
 
 const PURCHASABLE_PLANS = ["pro", "pro-plus", "ultra"] as const;
 type PurchasablePlan = (typeof PURCHASABLE_PLANS)[number];
@@ -57,6 +63,7 @@ export function createBillingRequestHandler(options: {
   billing: BillingConfig | null;
   store: CloudJobStore | null;
   gateway: GatewayCreditsConfig | null;
+  email?: EmailService | null;
   internalToken: string | null;
   authenticate: (request: Request) => Promise<AccountPrincipal>;
   touchSession: (principal: AccountPrincipal) => Promise<void>;
@@ -91,6 +98,7 @@ export function createBillingRequestHandler(options: {
         const principal = await options.authenticate(request);
         await options.touchSession(principal);
         const input = parseCheckout(await readJson(request));
+        await options.email?.rememberEmail(principal.userId, input.email, "checkout");
         if (input.plan === "credits") {
           // One-time credit pack: priced ad hoc at the buyer's chosen amount,
           // fulfilled by the webhook crediting the gateway balance.
@@ -210,9 +218,10 @@ async function webhook(
     billing: BillingConfig | null;
     store: CloudJobStore | null;
     gateway: GatewayCreditsConfig | null;
+    email?: EmailService | null;
   },
 ): Promise<Response> {
-  const { bachs, billing, store, gateway } = options;
+  const { bachs, billing, store, gateway, email } = options;
   const json = (status: number, payload: unknown) =>
     new Response(JSON.stringify(payload), {
       status,
@@ -257,13 +266,27 @@ async function webhook(
       bucket: "paid",
       reference: event.eventId,
     });
+    let applied = false;
     if (store) {
-      await store.applyWebhookEvent({
+      const result = await store.applyWebhookEvent({
         eventId: event.eventId,
         eventType: event.eventType,
         userId: null,
         planId: null,
         providerReference: event.providerReference,
+      });
+      applied = result.applied;
+    }
+    if (applied) {
+      await sendPurchaseReceipt(email, event, {
+        productName: "Axle credits",
+        description: `Your ${formatUsdAmount(event.usd)} credit top-up`,
+        rows: [
+          { label: "Product", value: "Credits" },
+          { label: "Amount", value: formatUsdAmount(event.usd) },
+          { label: "Credits added", value: formatCreditAmount(credits) },
+        ],
+        reference: eventReference(event),
       });
     }
     return json(200, { received: true });
@@ -282,7 +305,7 @@ async function webhook(
       return json(400, { error: "invalid_request" });
     }
     if (!store) return json(503, { error: "billing_not_configured" });
-    await store.applyWebhookEvent({
+    const result = await store.applyWebhookEvent({
       eventId: event.eventId,
       eventType: event.eventType,
       userId: event.userId,
@@ -290,6 +313,18 @@ async function webhook(
       providerReference: event.providerReference,
       runHoursTopupSeconds: event.hours * 3600,
     });
+    if (result.applied) {
+      await sendPurchaseReceipt(email, event, {
+        productName: "Run hours",
+        description: `Your run-hour top-up (${event.hours} hours)`,
+        rows: [
+          { label: "Product", value: "Extra run hours" },
+          { label: "Hours added", value: `${event.hours} hours` },
+          ...(event.usd !== null ? [{ label: "Amount", value: formatUsdAmount(event.usd) }] : []),
+        ],
+        reference: eventReference(event),
+      });
+    }
     return json(200, { received: true });
   }
 
@@ -314,7 +349,7 @@ async function webhook(
         });
       }
     }
-    await store.applyWebhookEvent({
+    const result = await store.applyWebhookEvent({
       eventId: event.eventId,
       eventType: event.eventType,
       userId: event.userId,
@@ -322,6 +357,18 @@ async function webhook(
       providerReference: event.providerReference,
       planPassDays: PLAN_PASS_DAYS,
     });
+    if (result.applied) {
+      const planName = formatPlanName(event.planId);
+      await sendPurchaseReceipt(email, event, {
+        productName: `${planName} plan pass`,
+        description: `Your ${PLAN_PASS_DAYS}-day ${planName} plan pass`,
+        rows: [
+          { label: "Plan", value: planName },
+          { label: "Duration", value: `${PLAN_PASS_DAYS} days` },
+        ],
+        reference: eventReference(event),
+      });
+    }
     return json(200, { received: true });
   }
   if (!store) return json(503, { error: "billing_not_configured" });
@@ -346,16 +393,64 @@ async function webhook(
       });
     }
   }
-  await store.applyWebhookEvent({
+  const result = await store.applyWebhookEvent({
     eventId: event.eventId,
     eventType: event.eventType,
     userId: event.userId,
     planId: event.planId,
     providerReference: event.providerReference,
   });
+  if (
+    result.applied &&
+    event.eventType === "collection.succeeded" &&
+    event.userId !== null &&
+    event.planId !== null
+  ) {
+    const planName = formatPlanName(event.planId);
+    await sendPurchaseReceipt(email, event, {
+      productName: `${planName} subscription`,
+      description: `Your ${planName} subscription payment`,
+      rows: [
+        { label: "Plan", value: planName },
+        { label: "Status", value: "Active" },
+      ],
+      reference: eventReference(event),
+    });
+  }
   // Acknowledged even for duplicates and unhandled types so the provider
   // stops retrying; fulfilment state is authoritative in the database.
   return json(200, { received: true });
+}
+
+async function sendPurchaseReceipt(
+  email: EmailService | null | undefined,
+  event: BachsWebhookEvent,
+  data: Omit<PurchaseReceiptData, "occurredAt">,
+): Promise<void> {
+  if (!email || event.eventType !== "collection.succeeded" || event.userId === null) return;
+  await sendEmailBestEffort(email, {
+    userId: event.userId,
+    dedupeKey: `receipt:${event.eventId}`,
+    message: {
+      template: "purchase_receipt",
+      data: { ...data, occurredAt: new Date().toISOString() },
+    },
+  });
+}
+
+function eventReference(event: BachsWebhookEvent): string | null {
+  return event.providerReference ?? event.reference ?? null;
+}
+
+function formatUsdAmount(amount: number): string {
+  return `$${amount.toFixed(2)} USD`;
+}
+
+function formatCreditAmount(amount: number): string {
+  const rounded = Math.round(amount * 1e6) / 1e6;
+  const [whole = "0", fraction] = String(rounded).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/gu, ",");
+  return `${fraction ? `${grouped}.${fraction}` : grouped} credits`;
 }
 
 function parseCheckout(
@@ -411,16 +506,6 @@ function parseEmail(email: unknown): string | null {
     }
   }
   return typeof email === "string" ? email : null;
-}
-
-async function matchesInternalToken(request: Request, expected: string): Promise<boolean> {
-  const header = request.headers.get("authorization") ?? "";
-  const presented = /^Bearer\s+(.+)$/iu.exec(header.trim())?.[1]?.trim() ?? "";
-  if (!presented) return false;
-  const digest = (value: string) => NodeCrypto.createHash("sha256").update(value).digest("hex");
-  const a = Buffer.from(digest(presented), "hex");
-  const b = Buffer.from(digest(expected), "hex");
-  return a.length === b.length && NodeCrypto.timingSafeEqual(a, b);
 }
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {

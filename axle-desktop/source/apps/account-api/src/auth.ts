@@ -6,6 +6,7 @@ import type { BindingFetch } from "./gateway.ts";
 
 export interface AccountPrincipal {
   readonly userId: string;
+  readonly email?: string;
   readonly sessionId?: string;
   readonly issuedAt?: Date;
   readonly expiresAt?: Date;
@@ -47,6 +48,7 @@ export function createAccountAuthenticator(config: AccountApiConfig, fetcher?: B
         userId,
         ...optionalClaimDate(verified.payload, "iat", "issuedAt"),
         ...optionalClaimDate(verified.payload, "exp", "expiresAt"),
+        ...optionalClaimString(verified.payload, ["email"], "email"),
         ...optionalClaimString(verified.payload, ["sid", "sessionId", "session_id"], "sessionId"),
       };
     } catch (error) {
@@ -56,14 +58,14 @@ export function createAccountAuthenticator(config: AccountApiConfig, fetcher?: B
   };
 }
 
-function optionalClaimString(
+function optionalClaimString<Key extends string>(
   payload: JWTPayload,
   claims: ReadonlyArray<string>,
-  key: "sessionId",
-): Partial<AccountPrincipal> {
+  key: Key,
+): Partial<Record<Key, string>> {
   for (const claim of claims) {
     const value = nonEmptyString(payload[claim]);
-    if (value) return { [key]: value };
+    if (value) return { [key]: value } as Partial<Record<Key, string>>;
   }
   return {};
 }

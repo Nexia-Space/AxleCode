@@ -2094,7 +2094,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     description: "Axle desktop coding agent",
     author: {
       name: "Axle",
-      email: "support@axle.llc",
+      email: "support@heyaxle.click",
     },
     homepage: "https://heyaxle.click",
     main: "apps/desktop/dist-electron/main.cjs",

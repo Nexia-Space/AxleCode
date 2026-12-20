@@ -5,7 +5,7 @@
   "homepage": "https://heyaxle.click",
   "author": {
     "name": "Axle",
-    "email": "support@axle.llc"
+    "email": "support@heyaxle.click"
   },
   "type": "module",
   "main": "dist-electron/main.cjs",

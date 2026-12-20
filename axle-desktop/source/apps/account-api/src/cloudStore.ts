@@ -20,6 +20,12 @@ import {
   resolvePlanEntitlement,
 } from "./billingConfig.ts";
 import { CloudJobError } from "./cloudErrors.ts";
+import {
+  humanizeErrorCode,
+  sendEmailBestEffort,
+  type CloudJobResultState,
+  type EmailService,
+} from "./email.ts";
 import { createCloudQuery } from "./cloudMongo.ts";
 import {
   resolveCloudEnvironment,
@@ -128,9 +134,66 @@ export function createCloudJobStore(
   query: CloudQuery,
   config: CloudConfig,
   billing: BillingConfig | null = null,
+  email: EmailService | null = null,
 ) {
   const entitlementFor = createCloudEntitlementResolver(query, billing);
   const environment = (id: string): CloudEnvironment => resolveCloudEnvironment(config, id);
+
+  const USAGE_ERROR_CODES = new Set<string>([
+    "insufficient_credits",
+    "credit_account_missing",
+    "run_hours_exhausted",
+  ]);
+  const TERMINAL_JOB_STATES = new Set<CloudJob["state"]>([
+    "completed",
+    "failed",
+    "cancelled",
+    "interrupted",
+  ]);
+  const isTerminalJobState = (state: CloudJob["state"]): state is CloudJobResultState =>
+    TERMINAL_JOB_STATES.has(state);
+  const notifyUsageExhausted = async (userId: string, code: string): Promise<void> => {
+    if (!email || !USAGE_ERROR_CODES.has(code)) return;
+    const exhaustedRunHours = code === "run_hours_exhausted";
+    await sendEmailBestEffort(email, {
+      userId,
+      dedupeKey: `usage_exhausted:${userId}:${code}`,
+      message: {
+        template: "usage_exhausted",
+        data: {
+          kind: exhaustedRunHours ? "run_hours" : "credits",
+          detail: humanizeErrorCode(code),
+          actionHint: exhaustedRunHours
+            ? "Top up run hours or wait for your monthly allowance to reset."
+            : "Top up credits to keep running cloud jobs.",
+          occurredAt: new Date().toISOString(),
+        },
+      },
+    });
+  };
+  const notifyCloudJobResult = async (userId: string, job: CloudJob): Promise<void> => {
+    if (!email || !isTerminalJobState(job.state)) return;
+    await sendEmailBestEffort(email, {
+      userId,
+      dedupeKey: `cloud_job_result:${job.jobId}`,
+      message: {
+        template: "cloud_job_result",
+        data: {
+          jobId: job.jobId,
+          state: job.state,
+          repository: job.input.repositoryUrl,
+          failureReason: job.failureCode ? humanizeErrorCode(job.failureCode) : null,
+          finishedAt: job.updatedAt,
+        },
+      },
+    });
+  };
+  const notifyJobForOwner = async (jobId: string, job: CloudJob): Promise<void> => {
+    if (!email || !isTerminalJobState(job.state)) return;
+    const owner = (await query("job-owner", { jobId })) as { userId?: string } | null;
+    if (!owner?.userId) return;
+    await notifyCloudJobResult(owner.userId, job);
+  };
   const runHoursSettings = (entitlement: CloudJobEntitlement | null) => ({
     monthlyRunHours: entitlement?.monthlyRunHours ?? 0,
     runHoursTopupPriceUsd:
@@ -159,22 +222,30 @@ export function createCloudJobStore(
     const entitlement = await entitlementFor(userId);
     if (entitlement !== null && !entitlement.cloudJobsEnabled)
       throw new CloudJobError("cloud_not_entitled");
-    return (await query("create", {
-      userId,
-      jobId: NodeCrypto.randomUUID(),
-      input,
-      inputHash: cloudInputHash(input),
-      limits: selected.limits,
-      maxActiveJobsPerUser:
-        entitlement === null
-          ? config.maxActiveJobsPerUser
-          : Math.min(config.maxActiveJobsPerUser, entitlement.maxConcurrentJobs),
-      planId: entitlement?.planId ?? "operator",
-      monthlyCredits: entitlement?.monthlyCredits ?? 0,
-      creditsPerMinute: billing?.creditsPerMinute ?? 0,
-      runtimeMode,
-      scheduleId,
-    })) as { job: CloudJob; created: boolean };
+    try {
+      const result = (await query("create", {
+        userId,
+        jobId: NodeCrypto.randomUUID(),
+        input,
+        inputHash: cloudInputHash(input),
+        limits: selected.limits,
+        maxActiveJobsPerUser:
+          entitlement === null
+            ? config.maxActiveJobsPerUser
+            : Math.min(config.maxActiveJobsPerUser, entitlement.maxConcurrentJobs),
+        planId: entitlement?.planId ?? "operator",
+        monthlyCredits: entitlement?.monthlyCredits ?? 0,
+        creditsPerMinute: billing?.creditsPerMinute ?? 0,
+        runtimeMode,
+        scheduleId,
+      })) as { job: CloudJob; created: boolean };
+      return result;
+    } catch (error) {
+      if (error instanceof CloudJobError && USAGE_ERROR_CODES.has(error.code)) {
+        await notifyUsageExhausted(userId, error.code);
+      }
+      throw error;
+    }
   };
   return {
     async create(
@@ -221,7 +292,9 @@ export function createCloudJobStore(
       };
     },
     async cancel(userId: string, jobId: string): Promise<CloudJob> {
-      return (await query("cancel", { userId, jobId })) as CloudJob;
+      const job = (await query("cancel", { userId, jobId })) as CloudJob;
+      await notifyJobForOwner(job.jobId, job);
+      return job;
     },
     async respond(userId: string, jobId: string, input: CloudJobResponseInput): Promise<CloudJob> {
       return (await query("respond", {
@@ -381,13 +454,37 @@ export function createCloudJobStore(
         )
       )
         throw new CloudJobError("invalid_result");
-      return (await query("update", {
+      const job = (await query("update", {
         jobId,
         environmentId,
         ...input,
         commandId: `worker-${input.commandId}`,
         inputHash: cloudInputHash(input),
       })) as CloudJob;
+      await notifyJobForOwner(job.jobId, job);
+      return job;
+    },
+    async planPassDue(input: {
+      readonly endingUntil: Date;
+      readonly expiredSince: Date;
+      readonly limit: number;
+    }): Promise<{
+      readonly subscriptions: ReadonlyArray<{ userId: string; planId: string; expiresAt: string }>;
+    }> {
+      const limit = Math.min(Math.max(Math.floor(input.limit), 1), 200);
+      const result = (await query("plan-pass-due", {
+        endingUntil: input.endingUntil,
+        expiredSince: input.expiredSince,
+        limit,
+      })) as {
+        subscriptions: ReadonlyArray<{ userId: string; planId: string; expiresAt: string }>;
+      };
+      return result;
+    },
+    /** Owner lookup for internal transitions that only know the job id. */
+    async jobOwner(jobId: string): Promise<string | null> {
+      const result = (await query("job-owner", { jobId })) as { userId: string } | null;
+      return result?.userId ?? null;
     },
   };
 }

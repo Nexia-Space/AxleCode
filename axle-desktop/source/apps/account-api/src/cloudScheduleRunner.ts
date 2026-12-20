@@ -5,6 +5,7 @@ import type { CloudJob, CloudJobCreateInput } from "@axle/contracts";
 import { nextScheduledRun } from "@axle/shared/scheduleTiming";
 
 import { CloudJobError } from "./cloudErrors.ts";
+import { humanizeErrorCode, sendEmailBestEffort, type EmailService } from "./email.ts";
 import type { CloudRevisionResolver } from "./cloudRevision.ts";
 import type { CloudScheduleStore, DueCloudSchedule } from "./cloudScheduleStore.ts";
 import type { CloudJobStore } from "./cloudStore.ts";
@@ -26,8 +27,30 @@ export function createCloudScheduleRunner(options: {
   jobs: CloudJobStore;
   revisions: CloudRevisionResolver;
   log?: (message: string, detail: Record<string, unknown>) => void;
+  email?: EmailService | null;
 }): CloudScheduleRunner {
   const log = options.log ?? (() => {});
+  const notifyScheduleFailed = async (
+    schedule: DueCloudSchedule,
+    code: string,
+    slot: string,
+    occurredAt: string,
+  ): Promise<void> => {
+    if (!options.email) return;
+    await sendEmailBestEffort(options.email, {
+      userId: schedule.userId,
+      dedupeKey: `schedule_failed:${schedule.scheduleId}:${slot}`,
+      message: {
+        template: "schedule_failed",
+        data: {
+          scheduleTitle: schedule.title,
+          scheduleId: schedule.scheduleId,
+          reason: humanizeErrorCode(code),
+          occurredAt,
+        },
+      },
+    });
+  };
   const dispatch = async (schedule: DueCloudSchedule, commandId: string): Promise<CloudJob> => {
     const sourceRevision = await options.revisions.resolve(
       schedule.repositoryUrl,
@@ -89,6 +112,7 @@ export function createCloudScheduleRunner(options: {
             sourceRevision: null,
             error: code,
           });
+          await notifyScheduleFailed(schedule, code, slot, new Date().toISOString());
           failed += 1;
           log("cloud_schedule.dispatch_failed", { scheduleId: schedule.scheduleId, code });
         }
@@ -113,6 +137,12 @@ export function createCloudScheduleRunner(options: {
           sourceRevision: null,
           error: code,
         });
+        await notifyScheduleFailed(
+          { ...schedule, userId },
+          code,
+          `manual:${commandId}`,
+          new Date().toISOString(),
+        );
         throw error;
       }
     },

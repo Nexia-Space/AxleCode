@@ -82,3 +82,37 @@ export async function openStateless(token, env) {
     return null;
   }
 }
+
+
+/**
+ * Best-effort call to the account API's internal email notify route. Emails
+ * are transactional (welcome, new sign-in, integration disconnect); failures
+ * must never fail the auth request that triggered them.
+ */
+export async function notifyAccountEmail(env, input) {
+  const baseUrl = env?.ACCOUNT_API_URL;
+  const token = env?.INTERNAL_API_TOKEN;
+  if (typeof baseUrl !== "string" || baseUrl.length === 0) return false;
+  if (typeof token !== "string" || token.length === 0) return false;
+  const accountFetch =
+    typeof env?.ACCOUNT_API_SERVICE?.fetch === "function"
+      ? (url, init) => env.ACCOUNT_API_SERVICE.fetch(url, init)
+      : fetch;
+  try {
+    const response = await accountFetch(
+      `${baseUrl.replace(/\/+$/u, "")}/v1/internal/email/notify`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(input),
+        signal: AbortSignal.timeout(4_000),
+      },
+    );
+    return response.ok;
+  } catch {
+    return false;
+  }
+}

@@ -270,6 +270,12 @@ interface WebhookArgs {
   planPassDays?: number;
 }
 
+interface PlanPassDueArgs {
+  endingUntil: Date;
+  expiredSince: Date;
+  limit: number;
+}
+
 /**
  * Mongo binding for the cloud control plane. The SQL original ran every
  * command as one PostgreSQL statement; here each command is one transaction
@@ -1074,6 +1080,31 @@ export function createCloudQuery(db: Db): CloudQuery {
         const reloaded = await jobs.findOne({ _id: job._id }, { session });
         return jobView(reloaded!);
       });
+    }
+
+    if (operation === "job-owner") {
+      const a = args as unknown as { jobId: string };
+      const job = await jobs.findOne({ _id: a.jobId }, { projection: { userId: 1 } });
+      return job ? { userId: job.userId } : null;
+    }
+
+    if (operation === "plan-pass-due") {
+      const a = args as unknown as PlanPassDueArgs;
+      const rows = await subscriptions
+        .find({
+          status: "active",
+          expiresAt: { $type: "date", $gte: a.expiredSince, $lte: a.endingUntil },
+        })
+        .sort({ expiresAt: 1, _id: 1 })
+        .limit(a.limit)
+        .toArray();
+      return {
+        subscriptions: rows.map((row) => ({
+          userId: row._id,
+          planId: row.planId,
+          expiresAt: (row.expiresAt as Date).toISOString(),
+        })),
+      };
     }
 
     if (operation === "subscription-get") {

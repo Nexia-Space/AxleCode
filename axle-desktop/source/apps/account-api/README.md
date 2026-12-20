@@ -15,6 +15,45 @@ Existing deployments can instead supply all three legacy variables: `NEON_AUTH_J
 
 Optional: `HOST`, `PORT`, and `AXLE_ACCOUNT_CORS_ORIGIN`.
 
+## Transactional email
+
+Account emails (welcome, receipts, plan-pass notices, cloud-job results,
+schedule failures, usage alerts, and auth-worker events) are sent through
+[Resend](https://resend.com). Delivery is best-effort and disabled until
+`RESEND_API_KEY` is set, so local and preview deployments never send mail by
+accident. The account API keeps Resend credentials server-side; the auth worker
+calls its internal `/v1/internal/email/notify` route with the shared
+`AXLE_INTERNAL_TOKEN`.
+
+Set the runtime secret once per environment:
+
+```sh
+wrangler secret put RESEND_API_KEY
+```
+
+Optional overrides (defaults live in `src/email.ts`):
+
+- `AXLE_EMAIL_FROM` — sender address, e.g. `Axle <notifications@heyaxle.click>`
+- `AXLE_EMAIL_REPLY_TO` — reply-to and support address
+- `AXLE_EMAIL_APP_URL` — base URL used by template CTA links
+- `AXLE_EMAIL_LOGO_URL` — public transparent PNG shown in the email header
+- `AXLE_EMAIL_API_URL` — Resend API base URL (default `https://api.resend.com`)
+
+The worker cron trigger also scans active plan passes and sends ending/expired
+notices; the delivery ledger keeps retries from producing duplicates.
+
+To publish the same templates into the Resend dashboard, the key must have
+template access (send-only keys will fail with `restricted_api_key`):
+
+```sh
+pnpm --filter @axle/account-api email:templates
+```
+
+That upserts and publishes templates named `axle_welcome`, `axle_purchase_receipt`,
+`axle_plan_pass_ending`, `axle_plan_pass_expired`, `axle_cloud_job_result`,
+`axle_schedule_failed`, `axle_usage_exhausted`, `axle_integration_disconnected`,
+`axle_new_signin`, and `axle_account_deleted`.
+
 Run locally with `pnpm --filter @axle/account-api dev`. The service automatically loads the gitignored
 `apps/account-api/.env.local` file; use a development database connection for local verification.
 Startup ensures every collection index idempotently (`src/mongo.ts`); collections are schema-on-use,
@@ -76,6 +115,7 @@ Set the runtime secrets once per environment (values from the production GitHub 
 
 ```sh
 wrangler secret put MONGODB_URI
+wrangler secret put RESEND_API_KEY
 wrangler secret put CLERK_ISSUER
 wrangler secret put CLERK_JWKS_URL
 wrangler secret put CLERK_AUDIENCE
