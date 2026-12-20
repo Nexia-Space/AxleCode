@@ -2,45 +2,34 @@ import { Fragment } from "react";
 import { Check, Minus } from "lucide-react";
 import { cn } from "@/lib/cn";
 
-const COLUMNS = ["Free", "Pro", "Pro+", "Ultra"] as const;
+const COLUMNS = ["Free", "Pro"] as const;
 
 type Cell = boolean | string;
-type Row = { label: string; values: readonly [Cell, Cell, Cell, Cell] };
+type Row = { label: string; values: readonly [Cell, Cell] };
 
 const GROUPS: readonly { group: string; rows: readonly Row[] }[] = [
   {
     group: "Workspace",
     rows: [
       {
-        label: "Local projects, files, terminal, and Git",
-        values: [true, true, true, true],
+        label: "Local projects and persistent conversations",
+        values: [true, true],
       },
-      { label: "Bring your own model keys", values: [true, true, true, true] },
-      { label: "Local model support", values: [true, true, true, true] },
-      { label: "MCP server connections", values: [true, true, true, true] },
+      { label: "Clear plans before changes", values: [true, true] },
+      { label: "Approval controls for sensitive actions", values: [true, true] },
+      { label: "Phone access while your desktop is on", values: [true, true] },
+      { label: "Phone access while your desktop is off", values: [false, true] },
     ],
   },
   {
-    group: "Cloud",
+    group: "Included capacity",
     rows: [
-      {
-        label: "Cloud schedules",
-        values: [false, "Up to 50", "Up to 100", "Up to 200"],
-      },
-      { label: "Concurrent cloud schedules", values: ["—", "4", "6", "8"] },
-      {
-        label: "Axle credits",
-        values: ["100 / day", "2,000 / mo", "4,000 / mo", "10,000 / mo"],
-      },
-    ],
-  },
-  {
-    group: "Workflow",
-    rows: [
-      {
-        label: "Model-assisted pull-request reviews",
-        values: [false, true, true, true],
-      },
+      { label: "Axle credits", values: ["100 / day", "2,000 / month"] },
+      { label: "Scheduled tasks", values: ["Up to 2", "Up to 50"] },
+      { label: "Cloud run hours", values: ["—", "60 / month"] },
+      { label: "Cloud storage", values: ["—", "10 GB"] },
+      { label: "Concurrent cloud workspaces", values: ["—", "4"] },
+      { label: "Additional cloud run hours", values: [false, "$0.50 / hour"] },
     ],
   },
 ];
@@ -71,7 +60,7 @@ export function ComparisonTable() {
       <div className="overflow-x-auto">
         <table className="w-full min-w-[720px] border-collapse text-left">
           <caption className="sr-only">
-            Feature comparison across the Free, Pro, Pro+, and Ultra plans
+            Feature comparison across the Free and Pro plans
           </caption>
           <thead>
             <tr className="border-b border-white/10">

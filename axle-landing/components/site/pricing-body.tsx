@@ -14,21 +14,21 @@ export function PricingBody() {
             Plans &amp; billing
           </p>
           <p className="text-xs text-mute">
-            Start free. No Axle credit card required.
+            Two plans. Start free, with no payment details required.
           </p>
         </div>
         <PricingCards />
         <p className="mt-7 max-w-3xl text-xs leading-6 text-mute">
-          Free is available today. Pro, Pro+, and Ultra are available as
-          monthly subscriptions in the app. Prices shown are monthly and are
-          confirmed before checkout.
+          Pro is a one-time $20 pass that stays active for 30 days. There is no
+          recurring subscription, and the app confirms the current price before
+          checkout.
         </p>
       </Section>
       <Section divider>
         <SectionHead
           eyebrow="All the details"
-          title="Know what you're getting."
-          copy="The core workspace is free. Paid plans add cloud schedules, monthly credits, and higher limits."
+          title="Two plans. Every difference in view."
+          copy="The core workflow stays the same. Pro adds cloud continuity, more credits, and higher limits for 30 days."
         />
         <Reveal className="mt-12">
           <ComparisonTable />

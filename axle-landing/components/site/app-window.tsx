@@ -31,9 +31,9 @@ export function AppScreenshot({ className }: { className?: string }) {
 		<div className="app-window app-shot">
 			<Image
 				src="/images/hero.png"
-				alt="The Axle desktop app. The sidebar lists new chat, search, pull requests, cloud jobs, plugins, and schedules, and the composer asks what you would like to build, with a project picker, permission mode, and model selector."
+				alt="The Axle desktop app showing a project workspace, chat history, a selected code file, and the prompt composer."
 				width={1920}
-				height={1047}
+				height={1042}
 				priority
 				sizes="(min-width:1240px) 1150px, 94vw"
 				className="app-shot-image"

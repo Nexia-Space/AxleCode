@@ -16,56 +16,29 @@ import {
 import { Reveal, RevealGroup, RevealItem } from "@/components/fx/reveal";
 import { Magnetic } from "@/components/fx/magnetic";
 import { MeshBackdrop } from "@/components/fx/mesh-backdrop";
-import { NoiseDisplace } from "@/components/fx/noise-displace";
 import { Parallax } from "@/components/fx/parallax";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { HeroHeadline } from "@/components/site/hero-headline";
 import { AppScreenshot } from "@/components/site/app-window";
-import { LogoMark } from "@/components/site/logo";
+import { DownloadButton } from "@/components/site/download-button";
 import { BrandLogo } from "@/components/site/brand-logo";
 import { providerLogo } from "@/lib/brand-logos";
 import { MODEL_PROVIDERS } from "@/lib/catalog";
-import { Terminal } from "@/components/site/terminal";
 import { CTASection } from "@/components/site/cta-section";
 import {
-	PlanVisual,
-	StackVisual,
-	ConnectVisual,
-	ConfigVisual,
 	HomeIntegrations,
 } from "@/components/site/home-visuals";
+import {
+	PracticalWorkflowCards,
+	WorkflowDemoVisual,
+	WorkspaceControlsVisual,
+} from "@/components/site/practical-home";
 export const metadata: Metadata = {
 	title: { absolute: "Axle — What would you like to build?" },
 	description:
 		"Axle is a desktop workspace for AI-assisted development. Bring a project, choose a model, and work through the change together — from the first question to the final diff.",
 };
-const pillars = [
-	{
-		number: "01",
-		title: "Intelligence that gets your code.",
-		copy: "From the first question to the final diff.",
-		href: "/product",
-		link: "Meet your new workspace",
-		visual: <PlanVisual />,
-	},
-	{
-		number: "02",
-		title: "Fits right into your world.",
-		copy: "Your languages, your frameworks, the code you already have.",
-		href: "/features",
-		link: "Explore the possibilities",
-		visual: <StackVisual />,
-	},
-	{
-		number: "03",
-		title: "Less switching. More building.",
-		copy: "Connect the tools you already use and keep the context in reach.",
-		href: "/integrations",
-		link: "Connect your tools",
-		visual: <ConnectVisual />,
-	},
-];
 const surfaces = [
 	{
 		icon: FolderOpen,
@@ -123,13 +96,10 @@ export default function HomePage() {
 						<div className="hero-actions">
 							<div className="hero-cta-glow" aria-hidden="true" />
 							<Magnetic>
-								<Button
-									href="/download"
+								<DownloadButton
 									className="hero-download"
-								>
-									<LogoMark className="h-[18px] w-[16px]" />
-									Download Axle
-								</Button>
+									mobileLabel="Download for mobile"
+								/>
 							</Magnetic>
 							<Button href="/features" variant="secondary">
 								Explore features
@@ -182,54 +152,26 @@ export default function HomePage() {
 				<Reveal>
 					<div className="section-kicker">
 						<span />
-						Made for the way you work
+						Built into every request
 					</div>
 					<div className="home-section-heading">
 						<h2>
-							Everything connected.
+							Understand the code.
 							<br />
-							<span>Nothing in your way.</span>
+							<span>Plan. Change. Check.</span>
 						</h2>
 						<p>
-							The best tools give you room to think.
+							Axle works inside your existing repository.
 							<br />
-							Axle brings the essentials together,
+							It can read files, pause before changes,
 							<br />
-							then gets out of your way.
+							and run the tools your project already uses.
 						</p>
 					</div>
 				</Reveal>
-				<div className="pillar-grid">
-					{pillars.map((p, i) => (
-						<Reveal
-							key={p.number}
-							delay={i * 0.07}
-							className="h-full"
-						>
-							<div className="pillar-card hairline">
-								<NoiseDisplace>{p.visual}</NoiseDisplace>
-								<div className="pillar-copy">
-									<span className="mono-label">
-										{p.number} /{" "}
-										{
-											[
-												"Intelligence",
-												"Compatibility",
-												"Connectivity",
-											][i]
-										}
-									</span>
-									<h3>{p.title}</h3>
-									<p>{p.copy}</p>
-									<Link href={p.href}>
-										{p.link}
-										<ArrowUpRight size={16} />
-									</Link>
-								</div>
-							</div>
-						</Reveal>
-					))}
-				</div>
+				<Reveal delay={0.08}>
+					<PracticalWorkflowCards />
+				</Reveal>
 			</section>
 			<section className="home-section site-container">
 				<Reveal>
@@ -260,22 +202,29 @@ export default function HomePage() {
 					{surfaces.map(({ icon: Icon, title, copy }) => (
 						<RevealItem key={title} className="h-full">
 							<Card className="surface-card flex h-full flex-col overflow-hidden !rounded-[20px] !bg-[#101010] p-7">
+								<Icon
+									className="surface-background-icon"
+									strokeWidth={0.9}
+									aria-hidden="true"
+								/>
 								<span
 									className="corner-glow"
 									aria-hidden="true"
 								/>
-								<Icon
-									size={20}
-									strokeWidth={1.5}
-									className="mb-6 text-mute"
-									aria-hidden="true"
-								/>
-								<h3 className="text-lg font-medium tracking-[-.02em]">
-									{title}
-								</h3>
-								<p className="mt-3 text-[13px] leading-7 text-mute">
-									{copy}
-								</p>
+								<div className="surface-card-content">
+									<Icon
+										size={20}
+										strokeWidth={1.5}
+										className="mb-6 text-mute"
+										aria-hidden="true"
+									/>
+									<h3 className="text-lg font-medium tracking-[-.02em]">
+										{title}
+									</h3>
+									<p className="mt-3 text-[13px] leading-7 text-mute">
+										{copy}
+									</p>
+								</div>
 							</Card>
 						</RevealItem>
 					))}
@@ -286,23 +235,24 @@ export default function HomePage() {
 					<Reveal>
 						<div className="section-kicker">
 							<span />
-							An open-ended workspace
+							Your setup, your controls
 						</div>
 						<h2>
-							Opinionated about craft.
+							Your models. Your keys.
 							<br />
-							<span>Open about everything else.</span>
+							<span>Your rules.</span>
 						</h2>
 						<p className="split-copy">
-							The model you trust. The tools you depend on. The
-							little preferences that make a workspace feel like
-							yours. Keep all of them.
+							Choose the provider for the task, keep credentials in
+							your own account, and decide when Axle needs
+							permission before running a command or changing a
+							file.
 						</p>
 						<ul className="check-list">
 							{[
-								"Choose a different model for a different kind of problem.",
-								"Bring your own API keys, or point Axle at any OpenAI-compatible endpoint.",
-								"Keep your projects, instructions, and decisions with you.",
+								"Switch models without leaving the active project or thread.",
+								"Use your own API key or point Axle at an OpenAI-compatible endpoint.",
+								"Keep project rules in AGENTS.md and require approval for sensitive actions.",
 							].map((t) => (
 								<li key={t}>
 									<Check size={15} />
@@ -315,33 +265,36 @@ export default function HomePage() {
 							variant="ghost"
 							className="inline-link"
 						>
-							A little more freedom
+							Explore models and providers
 							<ArrowUpRight size={17} />
 						</Button>
 					</Reveal>
 					<Reveal delay={0.1}>
 						<Magnetic strength={4}>
-							<ConfigVisual />
+							<WorkspaceControlsVisual />
 						</Magnetic>
 					</Reveal>
 				</div>
 			</section>
 			<section className="demo-section">
 				<div className="site-container split-section">
-					<Reveal>
+					<Reveal className="demo-visual">
+						<WorkflowDemoVisual />
+					</Reveal>
+					<Reveal delay={0.1} className="demo-copy">
 						<div className="section-kicker">
 							<span />
-							From thought to working code
+							How a request moves
 						</div>
 						<h2>
-							A conversation.
+							From request.
 							<br />
-							<span>A plan. A little progress.</span>
+							<span>To reviewable change.</span>
 						</h2>
 						<p className="split-copy">
-							Ask in plain language. Follow the thinking. Review
-							every change. Turn the task you’ve been putting off
-							into the next thing you ship.
+							Axle reads the project, works within your approval
+							rules, makes the change, runs your checks, and leaves
+							the result ready to inspect.
 						</p>
 						<div className="demo-stages">
 							<span>
@@ -351,7 +304,7 @@ export default function HomePage() {
 							<ArrowRight size={13} />
 							<span>
 								<Code2 size={16} />
-								Build
+								Plan & build
 							</span>
 							<ArrowRight size={13} />
 							<span>
@@ -360,12 +313,9 @@ export default function HomePage() {
 							</span>
 						</div>
 						<Link className="text-link" href="/product">
-							See how Axle works
+							See the full workflow
 							<ArrowUpRight size={16} />
 						</Link>
-					</Reveal>
-					<Reveal delay={0.1}>
-						<Terminal />
 					</Reveal>
 				</div>
 			</section>
@@ -421,7 +371,7 @@ export default function HomePage() {
 			<section className="home-section pricing-teaser-section site-container">
 				<Reveal>
 					<div className="pricing-teaser hairline">
-						<div>
+						<div className="pricing-intro">
 							<div className="section-kicker">
 								<span />A good place to start
 							</div>
@@ -441,31 +391,86 @@ export default function HomePage() {
 								<ArrowUpRight size={16} />
 							</Link>
 						</div>
-						<div className="free-plan">
-							<span className="mono-label">
-								The essentials, without the friction
-							</span>
-							<div className="plan-amount">
-								$0<span>/ for the workspace</span>
-							</div>
-							<ul className="check-list">
-								<li>
-									<Check size={14} />
-									Your own projects and API keys
-								</li>
-								<li>
-									<Check size={14} />A local workspace that
-									stays yours
-								</li>
-								<li>
-									<Check size={14} />
-									Open source, open possibilities
-								</li>
-							</ul>
-							<Button href="/download">
-								Get started with Axle
-								<ArrowUpRight size={17} />
-							</Button>
+						<div className="home-pricing-grid">
+							<article className="home-plan home-plan-free">
+								<div className="home-plan-heading">
+									<h3>Free</h3>
+									<span className="mono-label">
+										Start here
+									</span>
+								</div>
+								<div className="home-plan-price">
+									<strong>$0</strong>
+									<span>forever</span>
+								</div>
+								<p>
+									The complete local workspace for everyday
+									work.
+								</p>
+								<ul className="check-list">
+									<li>
+										<Check size={14} />
+										Local projects and your API keys
+									</li>
+									<li>
+										<Check size={14} />
+										100 Axle credits every day
+									</li>
+									<li>
+										<Check size={14} />
+										Up to 2 scheduled tasks
+									</li>
+								</ul>
+								<Button
+									href="/download"
+									variant="secondary"
+									className="home-plan-cta"
+								>
+									Download free
+									<ArrowUpRight size={16} />
+								</Button>
+							</article>
+							<article className="home-plan home-plan-pro">
+								<div className="home-plan-heading">
+									<h3>Pro</h3>
+									<span className="mono-label">
+										One-time pass
+									</span>
+								</div>
+								<div className="home-plan-price">
+									<strong>$20</strong>
+									<span>for 30 days</span>
+								</div>
+								<p>
+									Cloud continuity and more room when the
+									work needs to keep moving.
+								</p>
+								<ul className="check-list">
+									<li>
+										<Check size={14} />
+										Everything in Free
+									</li>
+									<li>
+										<Check size={14} />
+										2,000 credits each month
+									</li>
+									<li>
+										<Check size={14} />
+										60 cloud hours and 10 GB storage
+									</li>
+									<li>
+										<Check size={14} />
+										Up to 50 schedules and 4 workspaces
+									</li>
+								</ul>
+								<Button
+									href="/pricing"
+									className="home-plan-cta"
+								>
+									See Pro details
+									<ArrowUpRight size={16} />
+								</Button>
+							</article>
 						</div>
 					</div>
 				</Reveal>

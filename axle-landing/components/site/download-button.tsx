@@ -1,19 +1,21 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Smartphone } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LogoMark } from "./logo";
 import { AppleIcon, LinuxIcon, WindowsIcon } from "./os-icons";
 
-type OS = "mac" | "windows" | "linux";
+export type OS = "mac" | "windows" | "linux";
+export type MobileOS = "ios" | "android";
 
-const LABELS: Record<OS, string> = {
-  mac: "Download for Mac",
+export const OS_LABELS: Record<OS, string> = {
+  mac: "Download for macOS",
   windows: "Download for Windows",
   linux: "Download for Linux",
 };
 
-function detectOS(): OS | null {
+export function detectOS(): OS | null {
   if (typeof navigator === "undefined") return null;
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
   const platform = (nav.userAgentData?.platform || nav.platform || "").toLowerCase();
@@ -25,6 +27,14 @@ function detectOS(): OS | null {
   return null;
 }
 
+export function detectMobileOS(): MobileOS | null {
+  if (typeof navigator === "undefined") return null;
+  const ua = navigator.userAgent.toLowerCase();
+  if (/android/.test(ua)) return "android";
+  if (/iphone|ipad|ipod/.test(ua) || (/macintosh/.test(ua) && /mobile\/\w+/.test(ua))) return "ios";
+  return null;
+}
+
 export function DownloadButton({
   className,
   variant = "primary",
@@ -32,6 +42,7 @@ export function DownloadButton({
   href = "/download",
   iconClassName = "h-[17px] w-[17px]",
   logoClassName = "h-[18px] w-[16px]",
+  mobileLabel,
 }: {
   className?: string;
   variant?: "primary" | "secondary" | "ghost";
@@ -39,14 +50,23 @@ export function DownloadButton({
   href?: string;
   iconClassName?: string;
   logoClassName?: string;
+  mobileLabel?: string;
 }) {
   const [os, setOs] = useState<OS | null>(null);
   useEffect(() => setOs(detectOS()), []);
   const Icon = os === "mac" ? AppleIcon : os === "windows" ? WindowsIcon : os === "linux" ? LinuxIcon : null;
+  const osIconClass = `${iconClassName}${mobileLabel ? " download-os-icon" : ""}`;
+  const osLogoClass = `${logoClassName}${mobileLabel ? " download-os-icon" : ""}`;
   return (
-    <Button href={href} className={className} variant={variant} size={size} ariaLabel={os ? LABELS[os] : "Download Axle"}>
-      {Icon ? <Icon className={iconClassName} /> : <LogoMark className={logoClassName} />}
-      {os ? LABELS[os] : "Download Axle"}
+    <Button href={href} className={className} variant={variant} size={size} ariaLabel={mobileLabel ? undefined : (os ? OS_LABELS[os] : "Download Axle")}>
+      {Icon ? <Icon className={osIconClass} /> : <LogoMark className={osLogoClass} />}
+      <span className={mobileLabel ? "download-os-label" : undefined}>{os ? OS_LABELS[os] : "Download Axle"}</span>
+      {mobileLabel ? (
+        <>
+          <Smartphone className="download-mobile-icon" aria-hidden="true" />
+          <span className="download-mobile-label">{mobileLabel}</span>
+        </>
+      ) : null}
     </Button>
   );
 }
