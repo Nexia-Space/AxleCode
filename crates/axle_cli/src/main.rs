@@ -47,6 +47,13 @@ struct Cli {
     #[arg(
         long,
         hide = true,
+        help = "Print ChatGPT Codex subscription usage as JSON"
+    )]
+    codex_usage: bool,
+
+    #[arg(
+        long,
+        hide = true,
         help = "Refresh the saved ChatGPT plan-usage session"
     )]
     codex_auth_refresh: bool,
@@ -1150,6 +1157,13 @@ async fn main() -> anyhow::Result<()> {
     }
     if cli.codex_auth_status {
         println!("{}", serde_json::to_string(&codex_auth_status())?);
+        return Ok(());
+    }
+    if cli.codex_usage {
+        println!(
+            "{}",
+            serde_json::to_string(&axle_ai::codex_auth::codex_usage().await?)?
+        );
         return Ok(());
     }
     if cli.codex_logout {

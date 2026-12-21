@@ -8,6 +8,7 @@ import {
   PaletteIcon,
   BrainIcon,
   CreditCardIcon,
+  GaugeIcon,
   KeyboardIcon,
   CircleUserRoundIcon,
   PlugZapIcon,
@@ -43,6 +44,7 @@ export type SettingsSectionPath =
   | "/settings/plugins"
   | "/settings/mcp"
   | "/settings/memory"
+  | "/settings/usage"
   | "/settings/archived"
   | "/settings/diagnostics"
   | "/settings/remote-access";
@@ -89,6 +91,7 @@ export const SETTINGS_NAV_ITEMS: ReadonlyArray<{
     icon: SmartphoneIcon,
   },
   { label: "Keybindings", section: "Preferences", to: "/settings/keybindings", icon: KeyboardIcon },
+  { label: "Usage", section: "Data", to: "/settings/usage", icon: GaugeIcon },
   { label: "Archive", section: "Data", to: "/settings/archived", icon: ArchiveIcon },
   { label: "Diagnostics", section: "Data", to: "/settings/diagnostics", icon: ActivityIcon },
 ];

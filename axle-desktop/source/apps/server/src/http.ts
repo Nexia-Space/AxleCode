@@ -55,6 +55,7 @@ const DESKTOP_RENDERER_ORIGINS = [
   "axle-dev://app",
 ];
 const AXLE_CODEX_AUTH_ROUTE = "/api/axle/codex-auth";
+const AXLE_CODEX_USAGE_ROUTE = "/api/axle/codex-usage";
 const CODEX_AUTH_STATUS_TIMEOUT_MS = 20_000;
 const CODEX_AUTH_LOGIN_TIMEOUT_MS = 15 * 60_000;
 
@@ -110,13 +111,6 @@ const authenticateRawRouteWithScope = (
     }
   });
 
-type AxleCodexAuthStatus = {
-  readonly authenticated: boolean;
-  readonly subject?: string | null;
-  readonly expires?: number | null;
-  readonly planUsageAuthorized: boolean;
-};
-
 class AxleCodexAuthCommandError extends Data.TaggedError("AxleCodexAuthCommandError")<{
   readonly detail: string;
   readonly cause?: unknown;
@@ -125,7 +119,7 @@ class AxleCodexAuthCommandError extends Data.TaggedError("AxleCodexAuthCommandEr
 const runAxleCodexAuthCommand = (argument: string) =>
   Effect.tryPromise({
     try: () =>
-      new Promise<AxleCodexAuthStatus>((resolve, reject) => {
+      new Promise<unknown>((resolve, reject) => {
         const binaryPath = process.env.AXLE_BINARY_PATH?.trim() || "axle";
         const child = NodeChildProcess.spawn(binaryPath, [argument], {
           env: process.env,
@@ -138,7 +132,11 @@ const runAxleCodexAuthCommand = (argument: string) =>
         let settled = false;
         let timeout: ReturnType<typeof setTimeout>;
         const timeoutMs =
-          argument === "--codex-login" ? CODEX_AUTH_LOGIN_TIMEOUT_MS : CODEX_AUTH_STATUS_TIMEOUT_MS;
+          argument === "--codex-login"
+            ? CODEX_AUTH_LOGIN_TIMEOUT_MS
+            : argument === "--codex-usage"
+              ? 30_000
+              : CODEX_AUTH_STATUS_TIMEOUT_MS;
         const finish = (callback: () => void) => {
           if (settled) return;
           settled = true;
@@ -169,7 +167,7 @@ const runAxleCodexAuthCommand = (argument: string) =>
               return;
             }
             try {
-              resolve(JSON.parse(stdout.trim()) as AxleCodexAuthStatus);
+              resolve(JSON.parse(stdout.trim()) as unknown);
             } catch (cause) {
               reject(
                 new AxleCodexAuthCommandError({
@@ -221,6 +219,14 @@ export const axleCodexAuthRouteLayer = Layer.mergeAll(
     Effect.gen(function* () {
       yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
       return yield* axleCodexAuthResponse("--codex-logout");
+    }),
+  ),
+  HttpRouter.add(
+    "GET",
+    AXLE_CODEX_USAGE_ROUTE,
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      return yield* axleCodexAuthResponse("--codex-usage");
     }),
   ),
 );
