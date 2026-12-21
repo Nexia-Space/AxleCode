@@ -7,9 +7,10 @@ export const APPEARANCE_THEMES = [
   { id: "amber", name: "Amber", accent: "#fbbf24", hue: "43 96% 56%" },
 ] as const;
 
-type ThemeId = (typeof APPEARANCE_THEMES)[number]["id"];
+export type CustomAppearanceTheme = { id: string; name: string; accent: string };
 export type AppearancePreferences = {
-  theme: ThemeId;
+  theme: string;
+  customThemes: CustomAppearanceTheme[];
   compact: boolean;
   customColor: string | null;
   hoverStyle: "subtle" | "colorful";
@@ -18,6 +19,7 @@ export type AppearancePreferences = {
 
 export const DEFAULT_APPEARANCE: AppearancePreferences = {
   theme: "default",
+  customThemes: [],
   compact: false,
   customColor: null,
   hoverStyle: "colorful",
@@ -31,10 +33,24 @@ export function readAppearance(): AppearancePreferences {
     const value = JSON.parse(
       localStorage.getItem(STORAGE_KEY) ?? "null",
     ) as Partial<AppearancePreferences> | null;
+    const customThemes = Array.isArray(value?.customThemes)
+      ? value.customThemes.filter(
+          (item): item is CustomAppearanceTheme =>
+            !!item &&
+            typeof item.id === "string" &&
+            typeof item.name === "string" &&
+            item.name.trim().length > 0 &&
+            typeof item.accent === "string" &&
+            /^#[0-9a-f]{6}$/i.test(item.accent) &&
+            !APPEARANCE_THEMES.some((theme) => theme.id === item.id),
+        )
+      : [];
+    const themeExists =
+      APPEARANCE_THEMES.some((item) => item.id === value?.theme) ||
+      customThemes.some((item) => item.id === value?.theme);
     return {
-      theme: APPEARANCE_THEMES.some((item) => item.id === value?.theme)
-        ? (value!.theme as ThemeId)
-        : "default",
+      theme: themeExists ? value!.theme! : "default",
+      customThemes,
       compact: value?.compact === true,
       customColor:
         typeof value?.customColor === "string" && /^#[0-9a-f]{6}$/i.test(value.customColor)
@@ -52,9 +68,13 @@ export function readAppearance(): AppearancePreferences {
 }
 
 export function applyAppearance(preferences: AppearancePreferences) {
-  const selected =
-    APPEARANCE_THEMES.find((item) => item.id === preferences.theme) ?? APPEARANCE_THEMES[0];
-  const color = preferences.customColor ?? `hsl(${selected.hue})`;
+  const builtInTheme = APPEARANCE_THEMES.find((item) => item.id === preferences.theme);
+  const customTheme = preferences.customThemes.find((item) => item.id === preferences.theme);
+  const color =
+    preferences.customColor ??
+    (builtInTheme
+      ? `hsl(${builtInTheme.hue})`
+      : (customTheme?.accent ?? `hsl(${APPEARANCE_THEMES[0].hue})`));
   const root = document.documentElement;
   const isDefaultTheme = !preferences.customColor && preferences.theme === "default";
   if (isDefaultTheme) {
