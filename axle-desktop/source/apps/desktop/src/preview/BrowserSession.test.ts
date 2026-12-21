@@ -63,6 +63,23 @@ describe("BrowserSession", () => {
     }).pipe(Effect.provide(layer)),
   );
 
+  it.effect("provides an in-memory temporary partition and session", () =>
+    Effect.gen(function* () {
+      const browserSessions = yield* BrowserSession.BrowserSession;
+
+      const temporaryPartition = yield* browserSessions.getTemporaryPartition;
+      const first = yield* browserSessions.getTemporarySession;
+      const second = yield* browserSessions.getTemporarySession;
+
+      assert.strictEqual(temporaryPartition, "t3code-preview-temporary");
+      assert.isFalse(temporaryPartition.startsWith("persist:"));
+      assert.isTrue(browserSessions.isPartition(temporaryPartition));
+      assert.strictEqual(first, second);
+      assert.strictEqual(fromPartition.mock.calls.length, 1);
+      assert.strictEqual(fromPartition.mock.calls[0]?.[0], temporaryPartition);
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.effect("grants clipboard-sanitized-write through both the request and check handlers", () =>
     Effect.gen(function* () {
       const browserSessions = yield* BrowserSession.BrowserSession;
