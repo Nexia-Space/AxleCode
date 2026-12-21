@@ -85,11 +85,11 @@ export default function HomePage() {
 					<HeroHeadline />
 					<Reveal delay={0.2}>
 						<p className="hero-description">
-							Axle is a desktop workspace for AI-assisted
-							development. Bring your project, choose a model,
-							<br className="desktop-break" /> and work through
-							the change together — from the first question to the
-							final diff.
+							Axle keeps your desktop workspace and phone in sync,
+							with the freedom to edit files
+							<br className="desktop-break" /> and run your
+							terminal from anywhere—no manual pushes or pulls, no
+							broken flow.
 						</p>
 					</Reveal>
 					<Reveal delay={0.3}>

@@ -6,9 +6,9 @@ export function HeroHeadline() {
 	return (
 		<h1 className="hero-headline">
 			{[
-				<>Everything you need to build,</>,
+				<>Close your laptop,</>,
 				<>
-					with the freedom to <strong>build your way.</strong>
+					keep building <strong>from anywhere.</strong>
 				</>,
 			].map((line, i) => (
 				<span className="headline-mask" key={i}>
