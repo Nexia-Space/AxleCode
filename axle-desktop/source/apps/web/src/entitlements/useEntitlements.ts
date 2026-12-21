@@ -49,3 +49,8 @@ export function useEntitlements(): EntitlementsSnapshot {
 export function resolvedEntitlements(snapshot: EntitlementsSnapshot) {
   return snapshot.status === "ready" ? snapshot.entitlements : null;
 }
+
+/** The resolved billing view (credits, run hours), or null when unavailable. */
+export function resolvedBilling(snapshot: EntitlementsSnapshot) {
+  return snapshot.status === "ready" ? snapshot.billing : null;
+}

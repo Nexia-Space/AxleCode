@@ -39,6 +39,11 @@ type PairingCredential = {
   readonly id: string;
   readonly token: string;
   readonly expiresAt: string;
+  readonly relay?: {
+    readonly url: string;
+    readonly token: string;
+    readonly expiresAt: string;
+  };
 };
 
 function makePairingUrl(endpointUrl: string, credential: string): string {
@@ -46,6 +51,13 @@ function makePairingUrl(endpointUrl: string, credential: string): string {
   url.pathname = "/";
   url.search = "";
   url.hash = new URLSearchParams({ token: credential }).toString();
+  return url.toString();
+}
+
+function makeRelayPairingUrl(relayUrl: string, credential: string, relayToken: string): string {
+  const url = new URL(relayUrl);
+  url.search = "";
+  url.hash = new URLSearchParams({ token: credential, relayToken }).toString();
   return url.toString();
 }
 
@@ -80,7 +92,8 @@ export function MobilePairingDialog({
     [available, selectedEndpointId],
   );
   const endpointUrl = selected?.httpBaseUrl ?? fallbackEndpointUrl;
-  const networkAccessible = endpointUrl !== null;
+  const relay = credential?.relay ?? null;
+  const networkAccessible = endpointUrl !== null || relay !== null;
 
   const expiresAtMs = credential ? Date.parse(credential.expiresAt) : 0;
   const remainingMs = credential ? Math.max(0, expiresAtMs - now) : 0;
@@ -93,10 +106,6 @@ export function MobilePairingDialog({
   }, [credential, open]);
 
   const issueCredential = useCallback(async () => {
-    if (endpointUrl === null) {
-      setError("Turn on local network or Tailscale access before pairing a phone.");
-      return;
-    }
     setLoading(true);
     setError(null);
     setCopied(false);
@@ -108,10 +117,24 @@ export function MobilePairingDialog({
         label: "Axle mobile",
         scopes: AuthStandardClientScopes,
       });
+      if (endpointUrl === null && issued.relay === undefined) {
+        await revokeServerPairingLink(issued.id).catch(() => undefined);
+        setError("Turn on local network, Tailscale, or remote access before pairing a phone.");
+        return;
+      }
       setCredential({
         id: issued.id,
         token: issued.credential,
         expiresAt: DateTime.formatIso(issued.expiresAt),
+        ...(issued.relay
+          ? {
+              relay: {
+                url: issued.relay.url,
+                token: issued.relay.token,
+                expiresAt: DateTime.formatIso(issued.relay.expiresAt),
+              },
+            }
+          : {}),
       });
       setNow(Date.now());
     } catch {
@@ -127,9 +150,13 @@ export function MobilePairingDialog({
   // endpoints re-addresses the same code instead of burning it for a new one.
   const pairingUrl = useMemo(
     () =>
-      credential !== null && endpointUrl !== null
-        ? makePairingUrl(endpointUrl, credential.token)
-        : null,
+      credential === null
+        ? null
+        : credential.relay
+          ? makeRelayPairingUrl(credential.relay.url, credential.token, credential.relay.token)
+          : endpointUrl !== null
+            ? makePairingUrl(endpointUrl, credential.token)
+            : null,
     [credential, endpointUrl],
   );
 
@@ -141,14 +168,20 @@ export function MobilePairingDialog({
   }, [pairingUrl]);
 
   const status = useMemo(() => {
+    if (relay !== null) {
+      return "This code uses Axle Relay, so your phone can connect from any network.";
+    }
     if (!networkAccessible) {
+      if (credential === null) {
+        return "Create a pairing code. Axle will use remote access when it is available.";
+      }
       return (
         unavailableReason ??
         "Your phone needs local-network or Tailscale access to reach this Axle instance."
       );
     }
     return "Scan this code in Axle Mobile. The code expires after five minutes and can only be used once.";
-  }, [networkAccessible, unavailableReason]);
+  }, [credential, networkAccessible, relay, unavailableReason]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -169,7 +202,7 @@ export function MobilePairingDialog({
               </p>
             </div>
           ) : null}
-          {available.length > 1 ? (
+          {available.length > 1 && relay === null ? (
             <div className="w-full">
               <p className="mb-1.5 text-xs font-medium text-foreground">Address to pair with</p>
               <div className="flex flex-col gap-1">
@@ -246,7 +279,7 @@ export function MobilePairingDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Close
           </Button>
-          <Button onClick={() => void issueCredential()} disabled={loading || endpointUrl === null}>
+          <Button onClick={() => void issueCredential()} disabled={loading}>
             {loading ? <LoaderIcon className="animate-spin" /> : <RefreshCwIcon />}
             {credential === null || expired ? "Create pairing code" : "Refresh code"}
           </Button>

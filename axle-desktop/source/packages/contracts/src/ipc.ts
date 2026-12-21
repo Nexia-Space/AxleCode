@@ -434,6 +434,26 @@ export const DesktopServerExposureModeSchema = Schema.Literals([
   "network-accessible",
 ]);
 
+/**
+ * How long the background daemon (the process that keeps remote access alive
+ * after the window closes) is allowed to live.
+ *
+ * - `always-on`: installed as a login service, so it comes back on its own
+ *   after a restart.
+ * - `until-shutdown`: started with the app but not at login; it survives
+ *   closing the window and dies when the machine shuts down or the user logs
+ *   out.
+ * - `while-open`: no background service at all; remote access ends the moment
+ *   Axle quits.
+ */
+export type DesktopRemoteAccessLifetime = "always-on" | "until-shutdown" | "while-open";
+
+export const DesktopRemoteAccessLifetimeSchema = Schema.Literals([
+  "always-on",
+  "until-shutdown",
+  "while-open",
+]);
+
 export interface DesktopServerExposureState {
   mode: DesktopServerExposureMode;
   endpointUrl: string | null;
@@ -1011,6 +1031,10 @@ export interface DesktopBridge {
     readonly enabled: boolean;
     readonly port?: number;
   }) => Promise<DesktopServerExposureState>;
+  getRemoteAccessLifetime: () => Promise<DesktopRemoteAccessLifetime>;
+  setRemoteAccessLifetime: (
+    lifetime: DesktopRemoteAccessLifetime,
+  ) => Promise<DesktopRemoteAccessLifetime>;
   getAdvertisedEndpoints: () => Promise<readonly AdvertisedEndpoint[]>;
   getWslState: () => Promise<DesktopWslState>;
   setWslBackendEnabled: (enabled: boolean) => Promise<DesktopWslState>;

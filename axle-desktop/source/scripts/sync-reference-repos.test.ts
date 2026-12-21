@@ -8,7 +8,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
-import { referenceRepos } from "./lib/reference-repos.ts";
+import { referenceRepos, type ReferenceRepo } from "./lib/reference-repos.ts";
 import {
   planReferenceRepoSync,
   resolveReferenceRepoRef,
@@ -17,7 +17,24 @@ import {
 
 const encoder = new TextEncoder();
 const effectSmol = referenceRepos[0]!;
-const alchemyEffect = referenceRepos[1]!;
+
+/**
+ * A repo whose version source is JSON.
+ *
+ * The registry's own entries read a YAML catalog, so the JSON parsing path
+ * needs a fixture of its own rather than borrowing whichever real entry
+ * happens to use a package.json - that coupling is what made these tests
+ * break when a repo was removed from the registry.
+ */
+const jsonSourced: ReferenceRepo = {
+  id: "json-sourced-fixture",
+  prefix: ".repos/json-sourced-fixture",
+  repository: "https://example.test/json-sourced-fixture.git",
+  latestRef: "main",
+  versionSourcePath: "fixture/package.json",
+  packageVersionPath: ["dependencies", "example"],
+  versionTagPrefix: "v",
+};
 
 function mockHandle(
   options: {
@@ -121,17 +138,17 @@ it.layer(NodeServices.layer)("sync-reference-repos", (it) => {
       const rootDir = yield* fs.makeTempDirectoryScoped({
         prefix: "sync-reference-repos-parse-error-",
       });
-      const sourcePath = path.join(rootDir, alchemyEffect.versionSourcePath);
+      const sourcePath = path.join(rootDir, jsonSourced.versionSourcePath);
       yield* fs.makeDirectory(path.dirname(sourcePath), { recursive: true });
       yield* fs.writeFileString(sourcePath, "{");
 
-      const error = yield* resolveReferenceRepoRef(alchemyEffect, rootDir, false).pipe(Effect.flip);
+      const error = yield* resolveReferenceRepoRef(jsonSourced, rootDir, false).pipe(Effect.flip);
 
       if (error._tag !== "ReferenceRepoVersionSourceError") {
         assert.fail(`Unexpected error: ${error._tag}`);
       }
       assert.equal(error.operation, "parse");
-      assert.equal(error.repoId, alchemyEffect.id);
+      assert.equal(error.repoId, jsonSourced.id);
       assert.equal(error.sourcePath, sourcePath);
       assert.ok(error.cause !== undefined);
       assert.ok(!error.message.includes(String((error.cause as Error).message)));
@@ -145,36 +162,34 @@ it.layer(NodeServices.layer)("sync-reference-repos", (it) => {
       const rootDir = yield* fs.makeTempDirectoryScoped({
         prefix: "sync-reference-repos-resolution-error-",
       });
-      const sourcePath = path.join(rootDir, alchemyEffect.versionSourcePath);
+      const sourcePath = path.join(rootDir, jsonSourced.versionSourcePath);
       yield* fs.makeDirectory(path.dirname(sourcePath), { recursive: true });
       yield* fs.writeFileString(sourcePath, '{"dependencies":{}}');
 
-      const error = yield* resolveReferenceRepoRef(alchemyEffect, rootDir, false).pipe(Effect.flip);
+      const error = yield* resolveReferenceRepoRef(jsonSourced, rootDir, false).pipe(Effect.flip);
 
       if (error._tag !== "ReferenceRepoVersionResolutionError") {
         assert.fail(`Unexpected error: ${error._tag}`);
       }
-      assert.equal(error.repoId, alchemyEffect.id);
+      assert.equal(error.repoId, jsonSourced.id);
       assert.equal(error.sourcePath, sourcePath);
-      assert.deepStrictEqual(error.packageVersionPath, ["dependencies", "alchemy"]);
+      assert.deepStrictEqual(error.packageVersionPath, ["dependencies", "example"]);
       assert.ok(!("cause" in error));
     }),
   );
 
-  it.effect("resolves the alchemy-effect tag from the relay package", () =>
+  it.effect("resolves a tag from a JSON version source", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const rootDir = yield* fs.makeTempDirectoryScoped({
-        prefix: "sync-reference-repos-alchemy-version-",
+        prefix: "sync-reference-repos-json-version-",
       });
-      yield* fs.makeDirectory(path.join(rootDir, "infra", "relay"), { recursive: true });
-      yield* fs.writeFileString(
-        path.join(rootDir, "infra", "relay", "package.json"),
-        '{"dependencies":{"alchemy":"2.0.0-beta.49"}}',
-      );
+      const sourcePath = path.join(rootDir, jsonSourced.versionSourcePath);
+      yield* fs.makeDirectory(path.dirname(sourcePath), { recursive: true });
+      yield* fs.writeFileString(sourcePath, '{"dependencies":{"example":"2.0.0-beta.49"}}');
 
-      assert.equal(yield* resolveReferenceRepoRef(alchemyEffect, rootDir, false), "v2.0.0-beta.49");
+      assert.equal(yield* resolveReferenceRepoRef(jsonSourced, rootDir, false), "v2.0.0-beta.49");
     }),
   );
 
@@ -251,7 +266,7 @@ it.layer(NodeServices.layer)("sync-reference-repos", (it) => {
         assert.fail(`Unexpected error: ${error._tag}`);
       }
       assert.equal(error.repoId, "missing");
-      assert.deepStrictEqual(error.expectedRepoIds, ["effect-smol", "alchemy-effect"]);
+      assert.deepStrictEqual(error.expectedRepoIds, ["effect-smol"]);
       assert.ok(!("cause" in error));
     }),
   );

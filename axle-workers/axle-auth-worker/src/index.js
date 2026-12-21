@@ -3,6 +3,7 @@ import {
   bestEffortDelete,
   bytesToBase64Url,
   encryptionKey,
+  notifyAccountEmail,
   openStateless,
   randomToken,
   requireEncryptionSecret,
@@ -847,6 +848,13 @@ async function disconnectPlugin(env, session, pluginId) {
     }
   }
   await deleteConnection(env, session.userId, pluginId);
+  await notifyAccountEmail(env, {
+    userId: session.userId,
+    email: typeof session.email === "string" ? session.email : undefined,
+    dedupeKey: `integration_disconnected:${session.userId}:${pluginId}`,
+    template: "integration_disconnected",
+    data: { integrationName: PROVIDERS[pluginId].label },
+  });
   return json({ pluginId, connected: false });
 }
 

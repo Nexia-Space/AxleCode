@@ -1,6 +1,8 @@
 import {
+  DesktopRemoteAccessLifetimeSchema,
   DesktopServerExposureModeSchema,
   DesktopUpdateChannelSchema,
+  type DesktopRemoteAccessLifetime,
   type DesktopServerExposureMode,
   type DesktopUpdateChannel,
 } from "@axle/contracts";
@@ -23,6 +25,11 @@ export interface DesktopSettings {
   readonly mainWindowBounds: DesktopWindowBounds | null;
   readonly mainWindowMaximized: boolean;
   readonly serverExposureMode: DesktopServerExposureMode;
+  // How long the background daemon that serves remote access may live. The
+  // default is "until-shutdown": remote access is available from the moment
+  // the app starts until the machine is shut down, and a reboot never brings
+  // the daemon back on its own.
+  readonly remoteAccessLifetime: DesktopRemoteAccessLifetime;
   readonly tailscaleServeEnabled: boolean;
   readonly tailscaleServePort: number;
   readonly updateChannel: DesktopUpdateChannel;
@@ -70,6 +77,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   mainWindowBounds: null,
   mainWindowMaximized: false,
   serverExposureMode: "local-only",
+  remoteAccessLifetime: "until-shutdown",
   tailscaleServeEnabled: false,
   tailscaleServePort: DEFAULT_TAILSCALE_SERVE_PORT,
   updateChannel: "latest",
@@ -90,6 +98,7 @@ const DesktopSettingsDocument = Schema.Struct({
   mainWindowBounds: Schema.optionalKey(Schema.NullOr(DesktopWindowBoundsDocument)),
   mainWindowMaximized: Schema.optionalKey(Schema.Boolean),
   serverExposureMode: Schema.optionalKey(DesktopServerExposureModeSchema),
+  remoteAccessLifetime: Schema.optionalKey(DesktopRemoteAccessLifetimeSchema),
   tailscaleServeEnabled: Schema.optionalKey(Schema.Boolean),
   tailscaleServePort: Schema.optionalKey(Schema.Number),
   updateChannel: Schema.optionalKey(DesktopUpdateChannelSchema),
@@ -150,6 +159,9 @@ export class DesktopAppSettings extends Context.Service<
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setServerExposureMode: (
       mode: DesktopServerExposureMode,
+    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setRemoteAccessLifetime: (
+      lifetime: DesktopRemoteAccessLifetime,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setTailscaleServe: (input: {
       readonly enabled: boolean;
@@ -220,6 +232,7 @@ function normalizeDesktopSettingsDocument(
     mainWindowMaximized: mainWindowBounds !== null && parsed.mainWindowMaximized === true,
     serverExposureMode:
       parsed.serverExposureMode === "network-accessible" ? "network-accessible" : "local-only",
+    remoteAccessLifetime: parsed.remoteAccessLifetime ?? defaultSettings.remoteAccessLifetime,
     tailscaleServeEnabled: parsed.tailscaleServeEnabled === true,
     tailscaleServePort: normalizeTailscaleServePort(parsed.tailscaleServePort),
     updateChannel: updateChannelConfiguredByUser
@@ -246,6 +259,9 @@ function toDesktopSettingsDocument(
   }
   if (settings.serverExposureMode !== defaults.serverExposureMode) {
     document.serverExposureMode = settings.serverExposureMode;
+  }
+  if (settings.remoteAccessLifetime !== defaults.remoteAccessLifetime) {
+    document.remoteAccessLifetime = settings.remoteAccessLifetime;
   }
   if (settings.tailscaleServeEnabled !== defaults.tailscaleServeEnabled) {
     document.tailscaleServeEnabled = settings.tailscaleServeEnabled;
@@ -281,6 +297,18 @@ function setServerExposureMode(
     : {
         ...settings,
         serverExposureMode: requestedMode,
+      };
+}
+
+function setRemoteAccessLifetime(
+  settings: DesktopSettings,
+  requestedLifetime: DesktopRemoteAccessLifetime,
+): DesktopSettings {
+  return settings.remoteAccessLifetime === requestedLifetime
+    ? settings
+    : {
+        ...settings,
+        remoteAccessLifetime: requestedLifetime,
       };
 }
 
@@ -510,6 +538,12 @@ export const make = Effect.gen(function* () {
       persist((settings) => setServerExposureMode(settings, mode)).pipe(
         Effect.withSpan("desktop.settings.setServerExposureMode", { attributes: { mode } }),
       ),
+    setRemoteAccessLifetime: (lifetime) =>
+      persist((settings) => setRemoteAccessLifetime(settings, lifetime)).pipe(
+        Effect.withSpan("desktop.settings.setRemoteAccessLifetime", {
+          attributes: { lifetime },
+        }),
+      ),
     setTailscaleServe: (input) =>
       persist((settings) => setTailscaleServe(settings, input)).pipe(
         Effect.withSpan("desktop.settings.setTailscaleServe", { attributes: input }),
@@ -567,6 +601,8 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
           update((settings) => setMainWindowBounds(settings, bounds, isMaximized)),
         setServerExposureMode: (mode) =>
           update((settings) => setServerExposureMode(settings, mode)),
+        setRemoteAccessLifetime: (lifetime) =>
+          update((settings) => setRemoteAccessLifetime(settings, lifetime)),
         setTailscaleServe: (input) => update((settings) => setTailscaleServe(settings, input)),
         setUpdateChannel: (channel) => update((settings) => setUpdateChannel(settings, channel)),
         setWslBackendEnabled: (enabled) =>

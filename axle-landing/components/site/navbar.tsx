@@ -3,17 +3,27 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { Menu, X, ArrowUpRight } from "lucide-react";
+import { Menu, X, ArrowUpRight, Smartphone } from "lucide-react";
 import { NAV_LINKS } from "@/lib/nav";
 import { EASE } from "@/lib/motion";
 import { Logo, LogoMark } from "./logo";
+import { detectMobileOS, detectOS, OS_LABELS, type MobileOS, type OS } from "./download-button";
+import { AppleIcon, LinuxIcon, WindowsIcon } from "./os-icons";
 export function Navbar() {
 	const [scrolled, setScrolled] = useState(false);
 	const [open, setOpen] = useState(false);
+	const [os, setOs] = useState<OS | null>(null);
+	const [mobileOS, setMobileOS] = useState<MobileOS | null>(null);
 	const path = usePathname();
 	const reduce = useReducedMotion();
 	const menuRef = useRef<HTMLDivElement>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
+	const DownloadOSIcon = os === "mac" ? AppleIcon : os === "windows" ? WindowsIcon : os === "linux" ? LinuxIcon : null;
+	const HeaderDownloadIcon = mobileOS === "ios" ? AppleIcon : mobileOS === "android" ? Smartphone : DownloadOSIcon;
+	useEffect(() => {
+		setOs(detectOS());
+		setMobileOS(detectMobileOS());
+	}, []);
 	useEffect(() => {
 		const scroll = () => setScrolled(window.scrollY > 25);
 		scroll();
@@ -91,16 +101,17 @@ export function Navbar() {
 					</ul>
 				</nav>
 				<div className="nav-actions">
-					<Link href="/signin" className="signin-link">
-						Sign in
-					</Link>
-					<Link href="/download" className="nav-download">
-						<LogoMark className="h-[16px] w-[14px]" />
-						<span>Get Axle</span>
-						<ArrowUpRight
-							size={14}
-							className="nav-download-arrow"
-						/>
+					<Link
+						href="/download"
+						className="nav-download"
+						aria-label={os ? OS_LABELS[os] : "Download Axle"}
+					>
+						{HeaderDownloadIcon ? (
+							<HeaderDownloadIcon className="h-[16px] w-[16px]" />
+						) : (
+							<LogoMark className="h-[16px] w-[14px]" />
+						)}
+						<span>Download</span>
 					</Link>
 					<button
 						className="menu-toggle"
@@ -145,10 +156,6 @@ export function Navbar() {
 									<ArrowUpRight size={17} />
 								</Link>
 							))}
-							<Link href="/signin" onClick={() => setOpen(false)}>
-								Sign in
-								<ArrowUpRight size={17} />
-							</Link>
 						</nav>
 					</motion.div>
 				)}

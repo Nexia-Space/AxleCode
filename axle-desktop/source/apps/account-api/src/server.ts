@@ -17,6 +17,8 @@ import { createCloudScheduleRunner } from "./cloudScheduleRunner.ts";
 import { createCloudScheduleStore } from "./cloudScheduleStore.ts";
 import { createCloudDatabase, createCloudJobStore } from "./cloudStore.ts";
 import { readGatewayCreditsConfig } from "./gateway.ts";
+import { createEmailRequestHandler } from "./emailHandler.ts";
+import { createEmailService, readEmailConfig, sendPlanPassEmails } from "./email.ts";
 import { createAccountRequestHandler, RequestValidationError } from "./handler.ts";
 import { mongoDatabase } from "./mongo.ts";
 
@@ -29,6 +31,8 @@ if (NodeFS.existsSync(workspaceEnvFile)) NodeProcess.loadEnvFile(workspaceEnvFil
 
 const config = readAccountApiConfig();
 const database = createAccountDatabase(config);
+const emailConfig = readEmailConfig(NodeProcess.env);
+const email = createEmailService({ config: emailConfig, database });
 const authenticate = createAccountAuthenticator(config);
 const cloudConfig = readCloudConfig(NodeProcess.env);
 const billingConfig = readBillingConfig(NodeProcess.env);
@@ -36,7 +40,7 @@ const bachsConfig = readBachsConfig(NodeProcess.env);
 const cloudDatabase = cloudConfig ? createCloudDatabase(mongoDatabase(config.mongodbUri)) : null;
 const cloudStore =
   cloudConfig && cloudDatabase
-    ? createCloudJobStore(cloudDatabase.query, cloudConfig, billingConfig)
+    ? createCloudJobStore(cloudDatabase.query, cloudConfig, billingConfig, email)
     : null;
 const cloudScheduleStore =
   cloudConfig && cloudDatabase
@@ -52,6 +56,7 @@ const scheduleRunner =
         jobs: cloudStore,
         revisions: cloudRevisions,
         log: (message, detail) => console.error(message, detail),
+        email,
       })
     : null;
 const handleCloudRequest = createCloudRequestHandler({
@@ -72,10 +77,15 @@ const handleBillingRequest = createBillingRequestHandler({
   billing: billingConfig,
   store: cloudStore,
   gateway: readGatewayCreditsConfig(NodeProcess.env),
+  email,
   internalToken: NodeProcess.env.AXLE_INTERNAL_TOKEN?.trim() || null,
   authenticate,
   touchSession: database.touchSession,
   corsOrigin: config.corsOrigin,
+});
+const handleEmailRequest = createEmailRequestHandler({
+  email,
+  internalToken: NodeProcess.env.AXLE_INTERNAL_TOKEN?.trim() || null,
 });
 const handleRequest = createAccountRequestHandler({
   database,
@@ -91,6 +101,7 @@ const server = NodeHttp.createServer(async (request, response) => {
     const result =
       (await handleCloudRequest(webRequest)) ??
       (await handleBillingRequest(webRequest)) ??
+      (await handleEmailRequest(webRequest)) ??
       (await handleRequest(webRequest));
     response.writeHead(result.status, Object.fromEntries(result.headers));
     response.end(await result.text());
@@ -115,6 +126,11 @@ if (scheduleRunner) {
   const runDue = () => {
     scheduleRunner.runDue().catch((error: unknown) => {
       console.error("Cloud schedule runner failed", {
+        message: error instanceof Error ? error.message : "unknown",
+      });
+    });
+    sendPlanPassEmails(email, cloudStore).catch((error: unknown) => {
+      console.error("Plan pass email runner failed", {
         message: error instanceof Error ? error.message : "unknown",
       });
     });

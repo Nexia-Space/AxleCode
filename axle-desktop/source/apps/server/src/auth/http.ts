@@ -37,6 +37,7 @@ import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { traceAuthenticatedRelayRequest, traceRelayRequest } from "../cloud/traceRelayRequest.ts";
+import { getRelayPairingInfo } from "../relay/relayRemoteAccess.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
 import { verifyRequestDpopProof } from "./dpop.ts";
 
@@ -349,7 +350,24 @@ export const authHttpApiLayer = HttpApiBuilder.group(
                 return yield* failEnvironmentScopeRequired(delegatedScope);
               }
             }
-            return yield* serverAuth.issuePairingCredential(args.payload);
+            return yield* serverAuth.issuePairingCredential(args.payload).pipe(
+              Effect.flatMap((issued) =>
+                getRelayPairingInfo(5 * 60).pipe(
+                  Effect.map((relay) =>
+                    relay === null
+                      ? issued
+                      : {
+                          ...issued,
+                          relay: {
+                            url: relay.url,
+                            token: relay.token,
+                            expiresAt: relay.expiresAt,
+                          },
+                        },
+                  ),
+                ),
+              ),
+            );
           },
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
             failEnvironmentInternal("pairing_credential_issuance_failed", error),

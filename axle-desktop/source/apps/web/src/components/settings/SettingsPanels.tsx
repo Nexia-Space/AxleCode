@@ -1,16 +1,19 @@
 import {
   ArchiveIcon,
   ArchiveX,
+  CloudIcon,
   LoaderIcon,
   PlusIcon,
   RefreshCwIcon,
   SmartphoneIcon,
+  TriangleAlertIcon,
 } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import {
   defaultInstanceIdForDriver,
+  type DesktopRemoteAccessLifetime,
   type DesktopUpdateChannel,
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
@@ -48,6 +51,18 @@ import { buildHostedChannelSelectionUrl, type HostedAppChannel } from "../../hos
 import { useTheme } from "../../hooks/useTheme";
 import { usePrimarySettings, useUpdatePrimarySettings } from "../../hooks/useSettings";
 import { useThreadActions } from "../../hooks/useThreadActions";
+import { billingPlanTierFromId } from "../../entitlements/planCatalog";
+import { cloudCopyLocked, cloudStorageLimitGb, runMachineLocked } from "../../entitlements/gates";
+import {
+  describeRunHoursStatus,
+  formatRunHours,
+  runHoursWarningLevel,
+} from "../../entitlements/runHours";
+import {
+  resolvedBilling,
+  resolvedEntitlements,
+  useEntitlements,
+} from "../../entitlements/useEntitlements";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import {
   desktopNetworkAccessStateAtom,
@@ -74,6 +89,7 @@ import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { formatRelativeTimeLabel, getRelativeTimeState } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
+import { Radio, RadioGroup } from "../ui/radio-group";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -1153,11 +1169,52 @@ function ConnectedDevicesSection() {
   );
 }
 
+const REMOTE_ACCESS_LIFETIME_OPTIONS: ReadonlyArray<{
+  readonly value: DesktopRemoteAccessLifetime;
+  readonly label: string;
+  readonly description: string;
+}> = [
+  {
+    value: "until-shutdown",
+    label: "Until shutdown",
+    description: "Stops when you shut down this laptop. Starts again when Axle opens.",
+  },
+  {
+    value: "always-on",
+    label: "Always on",
+    description: "Starts as soon as this laptop turns on, even before Axle opens.",
+  },
+  {
+    value: "while-open",
+    label: "While Axle is open",
+    description: "Stops when you quit Axle. Starts again when Axle opens.",
+  },
+];
+
 function RemoteAccessSettingsSection() {
   const networkAccess = useAtomValue(desktopNetworkAccessStateAtom);
+  const entitlementSnapshot = useEntitlements();
+  const entitlements = resolvedEntitlements(entitlementSnapshot);
+  const billing = resolvedBilling(entitlementSnapshot);
+  const runHours = billing?.runHours ?? null;
+  const planTier = billingPlanTierFromId(entitlements?.planId ?? null);
+  const planLabel =
+    planTier === "pro"
+      ? "Pro"
+      : planTier === "free"
+        ? "Free"
+        : entitlementSnapshot.status === "loading"
+          ? "Checking plan…"
+          : "Plan unavailable";
+  const storageLimit = cloudStorageLimitGb(entitlements);
+  const copyLocked = cloudCopyLocked(entitlements);
+  const runLocked = runMachineLocked(entitlements);
+  const warningLevel = runHours === null ? "normal" : runHoursWarningLevel(runHours);
   const [isChangingMode, setIsChangingMode] = useState(false);
   const [isChangingTailscale, setIsChangingTailscale] = useState(false);
   const [isMobilePairingOpen, setIsMobilePairingOpen] = useState(false);
+  const [lifetime, setLifetime] = useState<DesktopRemoteAccessLifetime | null>(null);
+  const [isChangingLifetime, setIsChangingLifetime] = useState(false);
   const primaryEnvironment = usePrimaryEnvironment();
   const primaryHttpBaseUrl = useEnvironmentHttpBaseUrl(primaryEnvironment?.environmentId ?? null);
   const snapshot = AsyncResult.getOrElse(networkAccess, () => null);
@@ -1265,6 +1322,58 @@ function RemoteAccessSettingsSection() {
     [exposure, isChangingTailscale],
   );
 
+  useEffect(() => {
+    const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
+    const pending = bridge?.getRemoteAccessLifetime?.();
+    if (!pending) return;
+    let cancelled = false;
+    void pending
+      .then((value) => {
+        if (!cancelled) setLifetime(value);
+      })
+      .catch(() => {
+        if (!cancelled) setLifetime("until-shutdown");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleLifetimeChange = useCallback(
+    (nextLifetime: DesktopRemoteAccessLifetime) => {
+      const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
+      if (!bridge || lifetime === null || isChangingLifetime || nextLifetime === lifetime) {
+        return;
+      }
+      setIsChangingLifetime(true);
+      void bridge
+        .setRemoteAccessLifetime(nextLifetime)
+        .then((applied) => {
+          setLifetime(applied);
+          toastManager.add(
+            stackedThreadToast({
+              type: "info",
+              title: "Connection lifetime updated",
+              description: "Axle is restarting to apply the new lifetime.",
+            }),
+          );
+        })
+        .catch(() => {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: "Could not change connection lifetime",
+              description: "Axle couldn't save the new lifetime. Try again.",
+            }),
+          );
+        })
+        .finally(() => {
+          setIsChangingLifetime(false);
+        });
+    },
+    [isChangingLifetime, lifetime],
+  );
+
   const endpointDescription =
     exposure === null
       ? "Checking this computer's network settings..."
@@ -1324,6 +1433,128 @@ function RemoteAccessSettingsSection() {
             </Button>
           }
         />
+      </SettingsSection>
+      <SettingsSection title="Connection lifetime">
+        <div className="py-5">
+          <p className="mb-4 max-w-prose text-[13px] leading-5 text-muted-foreground">
+            How long remote access stays available after you close Axle.
+          </p>
+          <RadioGroup
+            value={lifetime}
+            disabled={lifetime === null || isChangingLifetime}
+            onValueChange={(value) => {
+              if (typeof value === "string") {
+                handleLifetimeChange(value as DesktopRemoteAccessLifetime);
+              }
+            }}
+            aria-label="Connection lifetime"
+          >
+            {REMOTE_ACCESS_LIFETIME_OPTIONS.map((option) => (
+              <label
+                key={option.value}
+                className="flex cursor-pointer items-start gap-3 rounded-lg border border-border/60 bg-card/40 px-3 py-2.5 transition-colors hover:bg-accent/40 data-disabled:cursor-not-allowed data-disabled:opacity-64"
+                data-disabled={lifetime === null || isChangingLifetime ? "" : undefined}
+              >
+                <Radio value={option.value} className="mt-0.5" />
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium text-foreground">{option.label}</span>
+                  <span className="block text-[13px] leading-5 text-muted-foreground">
+                    {option.description}
+                  </span>
+                </span>
+              </label>
+            ))}
+          </RadioGroup>
+        </div>
+      </SettingsSection>
+      <SettingsSection
+        title="Axle Cloud"
+        icon={<CloudIcon />}
+        headerAction={
+          <Button size="xs" variant="outline" render={<Link to="/settings/billing" />}>
+            Billing
+          </Button>
+        }
+      >
+        <div className="space-y-3 py-5">
+          <p className="max-w-prose text-[13px] leading-5 text-muted-foreground">
+            PWA access works from any network while this laptop is on. Pro keeps a cloud copy of
+            sessions and files so you can connect while this laptop is off.
+          </p>
+          <div className="grid gap-2 text-xs sm:grid-cols-3">
+            <div className="rounded-lg border border-border/60 bg-card/40 px-3 py-2">
+              <span className="block text-[11px] text-muted-foreground">Plan</span>
+              <span className="mt-0.5 block text-sm font-medium text-foreground">{planLabel}</span>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-card/40 px-3 py-2">
+              <span className="block text-[11px] text-muted-foreground">Cloud copy</span>
+              <span className="mt-0.5 block text-sm font-medium text-foreground">
+                {entitlements === null ? "Checking…" : copyLocked ? "Pro only" : "On"}
+              </span>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-card/40 px-3 py-2">
+              <span className="block text-[11px] text-muted-foreground">Cloud storage</span>
+              <span className="mt-0.5 block text-sm font-medium text-foreground">
+                {storageLimit === null
+                  ? "Checking…"
+                  : storageLimit > 0
+                    ? `${storageLimit} GB`
+                    : "None"}
+              </span>
+            </div>
+          </div>
+          {runLocked ? (
+            <p className="text-xs leading-5 text-muted-foreground">
+              <span className="font-medium text-foreground">Cloud run machine:</span> included with
+              Pro — 60 run hours every month for installs, dev servers, and builds, plus paid extra
+              hours.
+            </p>
+          ) : runHours !== null ? (
+            <div
+              className={
+                warningLevel === "exhausted"
+                  ? "rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5"
+                  : warningLevel === "warning"
+                    ? "rounded-lg border border-warning/40 bg-warning/5 px-3 py-2.5"
+                    : "rounded-lg border border-border/60 bg-card/40 px-3 py-2.5"
+              }
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-medium text-foreground">Cloud run machine</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {describeRunHoursStatus(runHours)}
+                  </p>
+                </div>
+                <span className="text-sm font-semibold tabular-nums text-foreground">
+                  {formatRunHours(runHours.remainingHours)} h left
+                </span>
+              </div>
+              {warningLevel !== "normal" ? (
+                <div
+                  className={
+                    warningLevel === "exhausted"
+                      ? "mt-2 flex items-start gap-1.5 text-[11px] leading-4 text-destructive-foreground"
+                      : "mt-2 flex items-start gap-1.5 text-[11px] leading-4 text-warning-foreground"
+                  }
+                >
+                  <TriangleAlertIcon className="mt-0.5 size-3 shrink-0" />
+                  <span>
+                    {warningLevel === "exhausted"
+                      ? "Run hours exhausted. Buy extra hours or wait for the monthly reset."
+                      : "At least 80% of run hours used. Consider topping up."}
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <p className="text-xs leading-5 text-muted-foreground">
+              {entitlementSnapshot.status === "loading"
+                ? "Checking your run hours…"
+                : "Cloud run machines are included with Pro — 60 run hours per month plus paid extra hours."}
+            </p>
+          )}
+        </div>
       </SettingsSection>
       <MobilePairingDialog
         open={isMobilePairingOpen}

@@ -36,7 +36,7 @@ import {
   verifyAccessToken,
 } from "./identity.js";
 import { authenticatePluginSession } from "./index.js";
-import { base64UrlToBytes, bytesToBase64Url } from "./shared.js";
+import { base64UrlToBytes, bytesToBase64Url, notifyAccountEmail } from "./shared.js";
 
 const FRAME_SOURCE = "axle-clerk-frame";
 const HOST_SOURCE = "axle-clerk-host";
@@ -501,6 +501,7 @@ async function handleCallback(request, env, url, providerId) {
 
     let userId;
     let sessionId;
+    let createdAccount = false;
     if (pending.return_to) {
       // Started from Settings -> Account. Attach the provider to the account
       // that owns this session instead of signing anybody in.
@@ -525,7 +526,26 @@ async function handleCallback(request, env, url, providerId) {
     } else {
       const created = await upsertUserFromIdentity(db, { provider: providerId, ...profile });
       userId = created.userId;
+      createdAccount = created.created;
       sessionId = (await createSession(db, { userId, method: `oauth:${providerId}` })).sessionId;
+    }
+
+    if (createdAccount) {
+      await notifyAccountEmail(env, {
+        userId,
+        email: typeof profile.email === "string" ? profile.email : undefined,
+        dedupeKey: `welcome:${userId}`,
+        template: "welcome",
+        data: { displayName: profile.displayName ?? null },
+      });
+    } else if (!pending.return_to) {
+      await notifyAccountEmail(env, {
+        userId,
+        email: typeof profile.email === "string" ? profile.email : undefined,
+        dedupeKey: `new_signin:${userId}:${sessionId}`,
+        template: "new_signin",
+        data: { providerName: config.label },
+      });
     }
 
     const handoff = await createAuthCode(db, { userId, sessionId, state: pending.state });

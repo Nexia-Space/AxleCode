@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState, type ComponentType, type SVGProps
 import {
   BoxesIcon,
   CheckCircle2Icon,
-  ChevronDownIcon,
   PlusIcon,
   SaveIcon,
   SearchIcon,
@@ -52,7 +51,6 @@ import {
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { cn } from "../../lib/utils";
-import { AxleOfflineSettings } from "./AxleOfflineSettings";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 
 type Logo = ComponentType<SVGProps<SVGSVGElement>>;
@@ -221,7 +219,7 @@ const MODEL_APIS: ReadonlyArray<{
   },
 ];
 
-type ProviderSettingsTab = "offline" | "configuration" | "custom";
+type ProviderSettingsTab = "configuration" | "custom";
 
 export function ModelsSettingsPanel() {
   const settings = usePrimarySettings();
@@ -608,7 +606,6 @@ export function ModelsSettingsPanel() {
         >
           {(
             [
-              ["offline", "Axle Offline"],
               ["configuration", "Provider configuration"],
               ["custom", "Custom providers"],
             ] as const
@@ -631,26 +628,17 @@ export function ModelsSettingsPanel() {
           ))}
         </div>
 
-        {providerTab === "offline" ? (
-          <AxleOfflineSettings
-            onModelsChanged={() => {
-              void refreshAxleProvider().catch(() => {});
-            }}
-          />
-        ) : null}
-
         {providerTab === "configuration" ? (
           <SettingsSection title="Provider configuration">
-            <details className="group">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-5 py-4 text-[13px] font-medium text-foreground outline-none transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+            <div>
+              <div className="flex items-center justify-between gap-3 rounded-t-xl px-5 py-4 text-[13px] font-medium text-foreground">
                 <span className="space-y-1">
                   <span className="block">Model APIs and credentials</span>
                   <span className="block text-xs font-normal text-muted-foreground">
                     Manage API keys for your model providers.
                   </span>
                 </span>
-                <ChevronDownIcon className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
-              </summary>
+              </div>
               <div className="border-t border-border/60">
                 {MODEL_APIS.map((api) => {
                   const { id, name, envName, baseUrlEnvName, placeholder, description, Logo } = api;
@@ -772,7 +760,7 @@ export function ModelsSettingsPanel() {
                   );
                 })}
               </div>
-            </details>
+            </div>
           </SettingsSection>
         ) : null}
 

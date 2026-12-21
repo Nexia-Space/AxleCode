@@ -161,6 +161,7 @@ function makeHarness(options: UpdatesHarnessOptions = {}) {
         load: Effect.succeed(DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS),
         setMainWindowBounds: () => Effect.die("unexpected main window bounds update"),
         setServerExposureMode: () => Effect.die("unexpected server exposure update"),
+        setRemoteAccessLifetime: () => Effect.die("unexpected remote access lifetime change"),
         setTailscaleServe: () => Effect.die("unexpected Tailscale Serve update"),
         setUpdateChannel: () => Effect.fail(setUpdateChannelError),
         setWslBackendEnabled: () => Effect.die("unexpected WSL backend toggle"),

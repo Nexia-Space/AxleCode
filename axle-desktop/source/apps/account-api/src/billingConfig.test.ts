@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
+import { DEFAULT_EXTRA_RUN_HOURS_PRICE_USD } from "@axle/contracts";
 import {
   DEFAULT_PLAN_FEATURES,
+  extraRunHoursPriceUsd,
   readBillingConfig,
   resolveCloudJobEntitlement,
+  resolvePlanEntitlement,
 } from "./billingConfig.ts";
 
 const valid = {
@@ -18,6 +21,11 @@ const valid = {
         pullRequestReviews: true,
         teamSharing: false,
       },
+      cloudCopyEnabled: true,
+      cloudStorageLimitGb: 10,
+      runMachineEnabled: true,
+      monthlyRunHours: 60,
+      extraRunHoursEnabled: true,
     },
   ],
   defaultPlanId: "free",
@@ -74,6 +82,11 @@ describe("billing configuration", () => {
         pullRequestReviews: true,
         teamSharing: false,
       },
+      cloudCopyEnabled: true,
+      cloudStorageLimitGb: 10,
+      runMachineEnabled: true,
+      monthlyRunHours: 60,
+      extraRunHoursEnabled: true,
     });
     expect(resolveCloudJobEntitlement(config, "stranger")).toEqual({
       planId: "free",
@@ -81,8 +94,62 @@ describe("billing configuration", () => {
       monthlyCredits: 20,
       maxConcurrentJobs: 1,
       features: DEFAULT_PLAN_FEATURES,
+      cloudCopyEnabled: false,
+      cloudStorageLimitGb: 0,
+      runMachineEnabled: false,
+      monthlyRunHours: 0,
+      extraRunHoursEnabled: false,
     });
   });
+  it("defaults omitted Axle Cloud capabilities to off/zero", () => {
+    const legacy = readBillingConfig({
+      AXLE_BILLING_CONFIG: JSON.stringify({
+        ...valid,
+        plans: [
+          valid.plans[0],
+          { planId: "pro", cloudJobsEnabled: true, monthlyCredits: 500, maxConcurrentJobs: 4 },
+        ],
+      }),
+    })!;
+    expect(resolvePlanEntitlement(legacy, "pro")).toMatchObject({
+      cloudCopyEnabled: false,
+      cloudStorageLimitGb: 0,
+      runMachineEnabled: false,
+      monthlyRunHours: 0,
+      extraRunHoursEnabled: false,
+    });
+  });
+  it("prices extra run hours from configuration with a documented default", () => {
+    const config = readBillingConfig({ AXLE_BILLING_CONFIG: JSON.stringify(valid) })!;
+    expect(extraRunHoursPriceUsd(config)).toBe(DEFAULT_EXTRA_RUN_HOURS_PRICE_USD);
+    const priced = readBillingConfig({
+      AXLE_BILLING_CONFIG: JSON.stringify({ ...valid, extraRunHoursPriceUsd: 0.75 }),
+    })!;
+    expect(extraRunHoursPriceUsd(priced)).toBe(0.75);
+  });
+  it.each([
+    ["negative cloud storage", { cloudStorageLimitGb: -1 }],
+    ["negative monthly run hours", { monthlyRunHours: -1 }],
+    ["excessive monthly run hours", { monthlyRunHours: 745 }],
+    ["fractional monthly run hours", { monthlyRunHours: 1.5 }],
+    ["non-boolean cloud copy flag", { cloudCopyEnabled: "yes" }],
+    ["non-boolean extra-hours flag", { extraRunHoursEnabled: 1 }],
+  ])("rejects invalid plan cloud fields (%s)", (_label, overrides) => {
+    const plans = [{ ...valid.plans[1], ...overrides }, valid.plans[0]];
+    expect(() =>
+      readBillingConfig({ AXLE_BILLING_CONFIG: JSON.stringify({ ...valid, plans }) }),
+    ).toThrowError("AXLE_BILLING_CONFIG is invalid. See docs/cloud-execution.md.");
+  });
+  it.each([[0], [-0.5], [100.01], ["0.5"]])(
+    "rejects invalid extra run-hour price %s",
+    (extraRunHoursPriceUsd) => {
+      expect(() =>
+        readBillingConfig({
+          AXLE_BILLING_CONFIG: JSON.stringify({ ...valid, extraRunHoursPriceUsd }),
+        }),
+      ).toThrowError("AXLE_BILLING_CONFIG is invalid. See docs/cloud-execution.md.");
+    },
+  );
   it("falls back to conservative feature defaults for plans that omit them", () => {
     expect(DEFAULT_PLAN_FEATURES).toEqual({
       scheduledTasksMax: 2,

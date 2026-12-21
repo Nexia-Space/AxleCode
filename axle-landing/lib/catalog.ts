@@ -250,31 +250,31 @@ export const INTEGRATION_CATALOG = [
 
 export const PRICING_FAQS = [
   {
-    q: "What do I pay for today?",
-    a: "The desktop app is free to download and use with your own model keys. Pro is $20 per month, Pro+ is $60 per month, and Ultra is $200 per month, billed monthly in the app. If you connect your own model provider, that provider bills your API usage separately.",
+    q: "How much does Axle cost?",
+    a: "Axle has two plans. Free is $0. Pro is a one-time $20 pass that stays active for 30 days.",
   },
   {
     q: "Do I need a credit card to try Axle?",
-    a: "Axle does not ask for a credit card to download the app or use the Free plan. A credit card is required when you subscribe to a paid plan in the app. A hosted model provider may also require billing to be enabled before its API can be used.",
+    a: "No. Axle does not ask for payment details to download the app or use the Free plan. Payment is only needed when you choose Pro.",
   },
   {
-    q: "Can I subscribe to a paid plan?",
-    a: "Yes. Pro, Pro+, and Ultra are available as monthly subscriptions from Settings > Billing in the Axle desktop app. The app shows the price and billing terms before checkout.",
+    q: "How does Pro work?",
+    a: "Pro is a one-time 30-day pass available from the account area in the Axle app. The app shows the current price and pass terms before checkout.",
   },
   {
-    q: "What do the paid plans include?",
-    a: "Paid plans add cloud schedules on an Axle cloud runner, monthly Axle credits, higher scheduled-task limits, and model-assisted pull-request reviews. Each plan builds on the one before it.",
+    q: "What does Pro include?",
+    a: "Pro adds 2,000 Axle credits each month, 60 included cloud run hours, 10 GB of cloud storage, up to 50 scheduled tasks, and 4 concurrent cloud workspaces.",
   },
   {
-    q: "Can I use my existing model accounts?",
-    a: "Yes. Add provider API keys in Settings > Models. Which models you can use depends on the access available in that account.",
+    q: "What happens after 30 days?",
+    a: "Your account returns to Free when the pass ends unless you choose another Pro pass. Work saved in your local workspace stays available.",
   },
   {
-    q: "Can I connect a provider that is not listed?",
-    a: "Yes. Paste any OpenAI-compatible base URL and its API key in Settings > Models. Axle identifies the provider by its host, checks that the endpoint answers, then lists the models your key can reach so you can choose which ones to keep.",
+    q: "Can I add more cloud hours?",
+    a: "Yes. While Pro is active, additional cloud run hours are available for $0.50 per hour when the included allowance is not enough.",
   },
   {
-    q: "Where does my code go?",
-    a: "Your project files live on your computer. When you use a hosted model, the context needed for a request is sent to that provider. Review the provider's data terms, and use a local model when you want inference to run on your machine.",
+    q: "Where does my project live?",
+    a: "Your local workspace stays on your computer. Pro keeps a cloud copy of the work you choose to continue remotely.",
   },
 ] as const;

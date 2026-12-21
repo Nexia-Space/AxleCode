@@ -13,7 +13,12 @@ const secret = "whsec_testsecret123";
 const bachsFixture: BachsConfig = {
   apiKey: "sk_sandbox_test123",
   apiUrl: "https://sandbox-api.bachs.io",
-  products: { pro: "prod_pro123", "pro-plus": "prod_proplus123", credits: "prod_credits123" },
+  products: {
+    pro: "prod_pro123",
+    "pro-plus": "prod_proplus123",
+    credits: "prod_credits123",
+    "run-hours": "prod_runhours123",
+  },
   webhookSecret: secret,
   successUrl: null,
   cancelUrl: null,
@@ -63,18 +68,56 @@ const creditsPayload = {
   },
 };
 
-function storeMock(options?: { readonly planFor?: (userId: string) => string }) {
+const runHoursPayload = {
+  id: "evt_hours_0001",
+  type: "collection.succeeded",
+  data: {
+    charge_id: "chg_hours_0001",
+    metadata: { user_id: "user-b", purpose: "run_hours", usd: "5.00", hours: "10" },
+  },
+};
+
+const planPassPayload = {
+  id: "evt_pass_0001",
+  type: "collection.succeeded",
+  data: {
+    charge_id: "chg_pass_0001",
+    metadata: { user_id: "user-b", plan_id: "pro", purpose: "plan_pass" },
+  },
+};
+
+const proEntitlements = {
+  planId: "pro",
+  cloudJobsEnabled: true,
+  monthlyCredits: 120,
+  maxConcurrentJobs: 4,
+  features: { scheduledTasksMax: 50, pullRequestReviews: true, teamSharing: false },
+  cloudCopyEnabled: true,
+  cloudStorageLimitGb: 10,
+  runMachineEnabled: true,
+  monthlyRunHours: 60,
+  extraRunHoursEnabled: true,
+};
+
+function storeMock(options?: {
+  readonly planFor?: (userId: string) => string;
+  readonly entitlementsFor?: (userId: string) => unknown;
+}) {
   const applyWebhookEvent = vi.fn(async () => ({ applied: true, granted: true }));
   const billing = vi.fn(async (userId: string) => ({
     account: {
       planId: options?.planFor?.(userId) ?? "free",
       balance: 0,
       updatedAt: "2026-10-17T10:00:00.000Z",
-      entitlements: null,
+      entitlements: options?.entitlementsFor?.(userId) ?? null,
     },
     entries: [],
   }));
-  return { applyWebhookEvent, billing, store: { applyWebhookEvent, billing } as unknown as CloudJobStore };
+  return {
+    applyWebhookEvent,
+    billing,
+    store: { applyWebhookEvent, billing } as unknown as CloudJobStore,
+  };
 }
 
 describe("billing HTTP routes", () => {
@@ -197,7 +240,9 @@ describe("billing HTTP routes", () => {
       corsOrigin: "*",
     });
     stubFetch(() => Response.json({ received: true }));
-    const response = await handle(signedRequest("/v1/billing/webhook", JSON.stringify(subscriptionPayload)));
+    const response = await handle(
+      signedRequest("/v1/billing/webhook", JSON.stringify(subscriptionPayload)),
+    );
     expect(response?.status).toBe(200);
     expect(await response?.json()).toEqual({ received: true });
     expect(gatewayCalls).toHaveLength(1);
@@ -216,9 +261,74 @@ describe("billing HTTP routes", () => {
     });
   });
   it("answers 5xx when the gateway cannot be reached so Bachs redelivers", async () => {
-    stubFetch(() => Response.json({ received: true }), () => new Response("boom", { status: 500 }));
-    const response = await handle(signedRequest("/v1/billing/webhook", JSON.stringify(subscriptionPayload)));
+    stubFetch(
+      () => Response.json({ received: true }),
+      () => new Response("boom", { status: 500 }),
+    );
+    const response = await handle(
+      signedRequest("/v1/billing/webhook", JSON.stringify(subscriptionPayload)),
+    );
     expect(response?.status).toBe(500);
+  });
+  it("applies a one-time plan pass webhook with a 30-day entitlement", async () => {
+    const { store, applyWebhookEvent } = storeMock();
+    handle = createBillingRequestHandler({
+      bachs: bachsFixture,
+      billing: billingConfigFixture,
+      store,
+      gateway: gatewayFixture,
+      internalToken: "internal-secret",
+      authenticate,
+      touchSession,
+      corsOrigin: "*",
+    });
+    stubFetch(() => Response.json({ received: true }));
+    const response = await handle(
+      signedRequest("/v1/billing/webhook", JSON.stringify(planPassPayload)),
+    );
+    expect(response?.status).toBe(200);
+    expect(gatewayCalls).toHaveLength(1);
+    expect(JSON.parse(String(gatewayCalls[0]?.init?.body))).toEqual({
+      user_id: "user-b",
+      amount: 2_000,
+      bucket: "plan",
+      reference: "evt_pass_0001",
+    });
+    expect(applyWebhookEvent).toHaveBeenCalledWith({
+      eventId: "evt_pass_0001",
+      eventType: "collection.succeeded",
+      userId: "user-b",
+      planId: "pro",
+      providerReference: "chg_pass_0001",
+      planPassDays: 30,
+    });
+  });
+  it("rejects plan pass webhooks without a usable user or plan", async () => {
+    const { store, applyWebhookEvent } = storeMock();
+    handle = createBillingRequestHandler({
+      bachs: bachsFixture,
+      billing: billingConfigFixture,
+      store,
+      gateway: gatewayFixture,
+      internalToken: "internal-secret",
+      authenticate,
+      touchSession,
+      corsOrigin: "*",
+    });
+    for (const metadata of [
+      { purpose: "plan_pass" },
+      { user_id: "user-b", purpose: "plan_pass" },
+      { plan_id: "pro", purpose: "plan_pass" },
+    ]) {
+      const payload = {
+        id: `evt_bad_pass_${NodeCrypto.randomUUID()}`,
+        type: "collection.succeeded",
+        data: { charge_id: "chg_bad_pass", metadata },
+      };
+      const response = await handle(signedRequest("/v1/billing/webhook", JSON.stringify(payload)));
+      expect(response?.status).toBe(400);
+    }
+    expect(applyWebhookEvent).not.toHaveBeenCalled();
   });
   it("applies credit purchases from the echoed USD amount", async () => {
     const { store, applyWebhookEvent } = storeMock();
@@ -233,7 +343,9 @@ describe("billing HTTP routes", () => {
       corsOrigin: "*",
     });
     stubFetch(() => Response.json({ received: true }));
-    const response = await handle(signedRequest("/v1/billing/webhook", JSON.stringify(creditsPayload)));
+    const response = await handle(
+      signedRequest("/v1/billing/webhook", JSON.stringify(creditsPayload)),
+    );
     expect(response?.status).toBe(200);
     expect(gatewayCalls).toHaveLength(1);
     expect(JSON.parse(String(gatewayCalls[0]?.init?.body))).toEqual({
@@ -252,8 +364,66 @@ describe("billing HTTP routes", () => {
       () => Response.json({ received: true }),
       () => Response.json({ applied: false, balance: 1_000 }),
     );
-    const retry = await handle(signedRequest("/v1/billing/webhook", JSON.stringify(creditsPayload)));
+    const retry = await handle(
+      signedRequest("/v1/billing/webhook", JSON.stringify(creditsPayload)),
+    );
     expect(retry?.status).toBe(200);
+  });
+  it("applies run-hour purchases by adding the echoed hours idempotently", async () => {
+    const { store, applyWebhookEvent } = storeMock();
+    handle = createBillingRequestHandler({
+      bachs: bachsFixture,
+      billing: billingConfigFixture,
+      store,
+      gateway: gatewayFixture,
+      internalToken: "internal-secret",
+      authenticate,
+      touchSession,
+      corsOrigin: "*",
+    });
+    const response = await handle(
+      signedRequest("/v1/billing/webhook", JSON.stringify(runHoursPayload)),
+    );
+    expect(response?.status).toBe(200);
+    expect(await response?.json()).toEqual({ received: true });
+    expect(gatewayCalls).toHaveLength(0);
+    expect(applyWebhookEvent).toHaveBeenCalledWith({
+      eventId: "evt_hours_0001",
+      eventType: "collection.succeeded",
+      userId: "user-b",
+      planId: null,
+      providerReference: "chg_hours_0001",
+      runHoursTopupSeconds: 36_000,
+    });
+  });
+  it("rejects run-hour webhooks without a usable user or hour quantity", async () => {
+    const { store, applyWebhookEvent } = storeMock();
+    handle = createBillingRequestHandler({
+      bachs: bachsFixture,
+      billing: billingConfigFixture,
+      store,
+      gateway: gatewayFixture,
+      internalToken: "internal-secret",
+      authenticate,
+      touchSession,
+      corsOrigin: "*",
+    });
+    for (const metadata of [
+      { purpose: "run_hours", hours: "10" },
+      { user_id: "user-b", purpose: "run_hours" },
+      { user_id: "user-b", purpose: "run_hours", hours: "0" },
+      { user_id: "user-b", purpose: "run_hours", hours: "501" },
+      { user_id: "user-b", purpose: "run_hours", hours: "abc" },
+    ]) {
+      const payload = {
+        id: `evt_bad_${NodeCrypto.randomUUID()}`,
+        type: "collection.succeeded",
+        data: { charge_id: "chg_bad", metadata },
+      };
+      const response = await handle(signedRequest("/v1/billing/webhook", JSON.stringify(payload)));
+      expect(response?.status).toBe(400);
+    }
+    expect(applyWebhookEvent).not.toHaveBeenCalled();
   });
   it("rejects signed but unusable webhook payloads and wrong methods", async () => {
     const unusable = await handle(
@@ -292,6 +462,12 @@ describe("billing HTTP routes", () => {
       { plan: "credits", usd: 501 },
       { plan: "credits", usd: "5" },
       { plan: "credits" },
+      { plan: "run-hours" },
+      { plan: "run-hours", hours: 0 },
+      { plan: "run-hours", hours: 1 },
+      { plan: "run-hours", hours: 501 },
+      { plan: "run-hours", hours: 1.5 },
+      { plan: "run-hours", hours: "10" },
     ];
     for (const body of cases) {
       const response = await handle(
@@ -335,13 +511,24 @@ describe("billing HTTP routes", () => {
     expect(credits?.status).toBe(503);
     expect(fetchMock).not.toHaveBeenCalled();
   });
-  it("creates a subscription checkout bound to the session user", async () => {
-    stubFetch(() =>
-      Response.json({
+  it("creates a one-time plan pass checkout from the catalog price", async () => {
+    stubFetch(({ url, init }) => {
+      if (init?.method === "GET") {
+        expect(url).toBe("https://sandbox-api.bachs.io/v1/products/prod_proplus123");
+        return Response.json({
+          price: {
+            price_type: "fixed",
+            currency: "USD",
+            amount: "60.00",
+            currency_options: [{ currency: "NGN", amount: "79999.00" }],
+          },
+        });
+      }
+      return Response.json({
         checkout_id: "chk_1234567890",
         checkout_url: "https://checkout.bachs.io/c/abc",
-      }),
-    );
+      });
+    });
     const response = await handle(
       new Request("https://account.invalid/v1/billing/checkout", {
         method: "POST",
@@ -353,12 +540,24 @@ describe("billing HTTP routes", () => {
       checkoutId: "chk_1234567890",
       checkoutUrl: "https://checkout.bachs.io/c/abc",
     });
-    expect(bachsCalls[0]?.url).toBe("https://sandbox-api.bachs.io/v1/checkout-sessions");
-    expect(JSON.parse(String(bachsCalls[0]?.init?.body))).toMatchObject({
+    expect(bachsCalls).toHaveLength(2);
+    expect(bachsCalls[0]?.url).toBe("https://sandbox-api.bachs.io/v1/products/prod_proplus123");
+    expect(bachsCalls[1]?.url).toBe("https://sandbox-api.bachs.io/v1/checkout-sessions");
+    const body = JSON.parse(String(bachsCalls[1]?.init?.body));
+    expect(body).toEqual({
       customer: { email: "buyer@example.com" },
-      product_cart: [{ product_id: "prod_proplus123", quantity: 1 }],
-      metadata: { user_id: "user-a", plan_id: "pro-plus" },
+      pricing: {
+        currency: "USD",
+        amount: "60.00",
+        currency_options: { NGN: "79999.00" },
+      },
+      metadata: {
+        user_id: "user-a",
+        plan_id: "pro-plus",
+        purpose: "plan_pass",
+      },
     });
+    expect(body.product_cart).toBeUndefined();
   });
   it("creates a credit-pack checkout priced ad hoc at the chosen amount", async () => {
     stubFetch(() =>
@@ -377,11 +576,154 @@ describe("billing HTTP routes", () => {
     const body = JSON.parse(String(bachsCalls[0]?.init?.body));
     expect(body).toMatchObject({
       product_cart: [
-        { product_id: "prod_credits123", quantity: 1, pricing: { price_type: "fixed", amount: "7.50" } },
+        {
+          product_id: "prod_credits123",
+          quantity: 1,
+          pricing: { price_type: "fixed", amount: "7.50" },
+        },
       ],
       metadata: { user_id: "user-a", purpose: "credits", usd: "7.50" },
     });
     expect(body.customer).toBeUndefined();
+  });
+  it("creates a run-hour top-up checkout priced from the server configuration", async () => {
+    stubFetch(() =>
+      Response.json({
+        checkout_id: "chk_hours_1",
+        checkout_url: "https://checkout.bachs.io/c/hours",
+      }),
+    );
+    const { store } = storeMock({ entitlementsFor: () => proEntitlements });
+    handle = createBillingRequestHandler({
+      bachs: bachsFixture,
+      billing: { ...billingConfigFixture, extraRunHoursPriceUsd: 0.75 },
+      store,
+      gateway: gatewayFixture,
+      internalToken: "internal-secret",
+      authenticate,
+      touchSession,
+      corsOrigin: "*",
+    });
+    const response = await handle(
+      new Request("https://account.invalid/v1/billing/checkout", {
+        method: "POST",
+        body: JSON.stringify({ plan: "run-hours", hours: 10, email: "buyer@example.com" }),
+      }),
+    );
+    expect(response?.status).toBe(200);
+    expect(JSON.parse(String(bachsCalls[0]?.init?.body))).toMatchObject({
+      customer: { email: "buyer@example.com" },
+      product_cart: [
+        {
+          product_id: "prod_runhours123",
+          quantity: 1,
+          pricing: { price_type: "fixed", amount: "7.50" },
+        },
+      ],
+      metadata: {
+        user_id: "user-a",
+        purpose: "run_hours",
+        usd: "7.50",
+        hours: "10",
+      },
+    });
+  });
+  it("requires run-hour top-ups to meet the provider's $1.00 checkout minimum", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { store } = storeMock({ entitlementsFor: () => proEntitlements });
+    const request = {
+      method: "POST",
+      body: JSON.stringify({ plan: "run-hours", hours: 1 }),
+    };
+
+    // The default $0.50/hour price makes one hour a $0.50 checkout, which Bachs refuses.
+    const defaultHandler = createBillingRequestHandler({
+      bachs: bachsFixture,
+      billing: billingConfigFixture,
+      store,
+      gateway: gatewayFixture,
+      internalToken: "internal-secret",
+      authenticate,
+      touchSession,
+      corsOrigin: "*",
+    });
+    const belowMinimum = await defaultHandler(
+      new Request("https://account.invalid/v1/billing/checkout", request),
+    );
+    expect(belowMinimum?.status).toBe(400);
+    expect(await belowMinimum?.json()).toEqual({ error: "invalid_hours" });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // If the configured hourly price is $1.00 or more, one hour is valid.
+    stubFetch(() =>
+      Response.json({
+        checkout_id: "chk_hours_min",
+        checkout_url: "https://checkout.bachs.io/c/min",
+      }),
+    );
+    const dollarHandler = createBillingRequestHandler({
+      bachs: bachsFixture,
+      billing: { ...billingConfigFixture, extraRunHoursPriceUsd: 1 },
+      store,
+      gateway: gatewayFixture,
+      internalToken: "internal-secret",
+      authenticate,
+      touchSession,
+      corsOrigin: "*",
+    });
+    const accepted = await dollarHandler(
+      new Request("https://account.invalid/v1/billing/checkout", request),
+    );
+    expect(accepted?.status).toBe(200);
+    expect(JSON.parse(String(bachsCalls[0]?.init?.body))).toMatchObject({
+      product_cart: [
+        {
+          product_id: "prod_runhours123",
+          quantity: 1,
+          pricing: { price_type: "fixed", amount: "1.00" },
+        },
+      ],
+      metadata: { purpose: "run_hours", usd: "1.00", hours: "1" },
+    });
+  });
+  it("refuses run-hour top-ups without the Pro entitlement or a configured product", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const request = () =>
+      new Request("https://account.invalid/v1/billing/checkout", {
+        method: "POST",
+        body: JSON.stringify({ plan: "run-hours", hours: 5 }),
+      });
+    const notEntitled = await handle(request());
+    expect(notEntitled?.status).toBe(403);
+    expect(await notEntitled?.json()).toEqual({ error: "run_hours_not_entitled" });
+    const freeStore = storeMock({
+      entitlementsFor: () => ({ ...proEntitlements, planId: "free", extraRunHoursEnabled: false }),
+    });
+    const handler = createBillingRequestHandler({
+      bachs: bachsFixture,
+      billing: billingConfigFixture,
+      store: freeStore.store,
+      gateway: gatewayFixture,
+      internalToken: "internal-secret",
+      authenticate,
+      touchSession,
+      corsOrigin: "*",
+    });
+    expect((await handler(request()))?.status).toBe(403);
+    const unconfigured = createBillingRequestHandler({
+      bachs: { ...bachsFixture, products: { pro: "prod_pro123" } },
+      billing: billingConfigFixture,
+      store: storeMock({ entitlementsFor: () => proEntitlements }).store,
+      gateway: gatewayFixture,
+      internalToken: "internal-secret",
+      authenticate,
+      touchSession,
+      corsOrigin: "*",
+    });
+    expect((await unconfigured(request()))?.status).toBe(503);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
   it("maps provider failures to a generic billing error", async () => {
     stubFetch(() => new Response("boom", { status: 500 }));
@@ -393,6 +735,29 @@ describe("billing HTTP routes", () => {
     );
     expect(response?.status).toBe(502);
     expect(await response?.json()).toEqual({ error: "billing_provider_error" });
+  });
+  it("reports missing payment capabilities separately from transient provider failures", async () => {
+    stubFetch(({ init }) =>
+      init?.method === "GET"
+        ? Response.json({
+            price: { price_type: "fixed", currency: "USD", amount: "20.00" },
+          })
+        : Response.json(
+            {
+              detail: "Saving a payment method requires a card.",
+              error_code: "CHECKOUT_RESTRICTION_LEAVES_NO_PAYMENT_METHOD",
+            },
+            { status: 400 },
+          ),
+    );
+    const response = await handle(
+      new Request("https://account.invalid/v1/billing/checkout", {
+        method: "POST",
+        body: JSON.stringify({ plan: "pro" }),
+      }),
+    );
+    expect(response?.status).toBe(503);
+    expect(await response?.json()).toEqual({ error: "billing_payment_method_unavailable" });
   });
   it("serves the internal plan lookup for the gateway", async () => {
     const { store } = storeMock({ planFor: (userId) => (userId === "user-a" ? "pro" : "free") });

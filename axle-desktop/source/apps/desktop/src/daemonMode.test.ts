@@ -1,6 +1,44 @@
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { resolveDaemonArgs } from "./daemonMode.ts";
+import { isDaemonMode, resolveDaemonArgs } from "./daemonMode.ts";
+
+const originalArgv = [...process.argv];
+const originalDaemonEnv = process.env.AXLE_DAEMON;
+
+afterEach(() => {
+  process.argv = [...originalArgv];
+  if (originalDaemonEnv === undefined) {
+    delete process.env.AXLE_DAEMON;
+  } else {
+    process.env.AXLE_DAEMON = originalDaemonEnv;
+  }
+});
+
+describe("isDaemonMode", () => {
+  it("recognises the environment marker the service units set", () => {
+    process.argv = ["/usr/bin/electron", "/app"];
+    process.env.AXLE_DAEMON = "1";
+    expect(isDaemonMode()).toBe(true);
+  });
+
+  it("recognises the daemon run subcommand used by launchd and schtasks", () => {
+    delete process.env.AXLE_DAEMON;
+    process.argv = ["/Applications/Axle.app/Contents/MacOS/Axle", "daemon", "run", "--no-browser"];
+    expect(isDaemonMode()).toBe(true);
+  });
+
+  it("does not treat an ordinary launch as a daemon", () => {
+    delete process.env.AXLE_DAEMON;
+    process.argv = ["/Applications/Axle.app/Contents/MacOS/Axle"];
+    expect(isDaemonMode()).toBe(false);
+  });
+
+  it("does not treat a bare daemon mention as a daemon launch", () => {
+    delete process.env.AXLE_DAEMON;
+    process.argv = ["/Applications/Axle.app/Contents/MacOS/Axle", "daemon"];
+    expect(isDaemonMode()).toBe(false);
+  });
+});
 
 describe("resolveDaemonArgs", () => {
   it("forwards the host the service unit asked for", () => {

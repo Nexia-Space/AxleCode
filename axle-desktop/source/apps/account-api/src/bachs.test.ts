@@ -3,7 +3,10 @@ import * as NodeCrypto from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   BachsApiError,
+  PLAN_PASS_PURPOSE,
   createBachsCheckoutSession,
+  createBachsPlanPassCheckoutSession,
+  readBachsProductPrice,
   readBachsWebhookEvent,
   verifyBachsWebhookSignature,
 } from "./bachs.ts";
@@ -21,7 +24,12 @@ function sign(rawBody: string, timestamp = nowSeconds, signingSecret = secret): 
 const config: BachsConfig = {
   apiKey: "sk_sandbox_test123",
   apiUrl: "https://sandbox-api.bachs.io",
-  products: { pro: "prod_pro123", "pro-plus": "prod_proplus123", credits: "prod_credits123" },
+  products: {
+    pro: "prod_pro123",
+    "pro-plus": "prod_proplus123",
+    credits: "prod_credits123",
+    "run-hours": "prod_runhours123",
+  },
   webhookSecret: secret,
   successUrl: null,
   cancelUrl: null,
@@ -123,9 +131,44 @@ describe("Bachs webhook payload parsing", () => {
       providerReference: "chg_1234567890abcdef",
       purpose: null,
       usd: null,
+      hours: null,
       checkoutId: null,
       reference: null,
     });
+  });
+  it("reads run-hour purchase metadata including the hour quantity", () => {
+    expect(
+      readBachsWebhookEvent({
+        id: "evt_hours_1",
+        type: "collection.succeeded",
+        data: {
+          charge_id: "chg_hours_1",
+          metadata: {
+            user_id: "user_2abc",
+            purpose: "run_hours",
+            usd: "5.00",
+            hours: "10",
+          },
+        },
+      }),
+    ).toMatchObject({
+      userId: "user_2abc",
+      purpose: "run_hours",
+      usd: 5,
+      hours: 10,
+      planId: null,
+    });
+  });
+  it("rejects unusable run-hour quantities in webhook metadata", () => {
+    for (const hours of ["0", "-1", "abc", "1000000", 0, -5, 1.5]) {
+      expect(
+        readBachsWebhookEvent({
+          id: "evt_hours_bad",
+          type: "collection.succeeded",
+          data: { metadata: { user_id: "user_2abc", purpose: "run_hours", hours } },
+        }),
+      ).toMatchObject({ hours: null });
+    }
   });
   it("reads credit-purchase metadata and the checkout identifiers", () => {
     expect(
@@ -173,11 +216,15 @@ describe("Bachs webhook payload parsing", () => {
 describe("Bachs checkout sessions", () => {
   afterEach(() => vi.unstubAllGlobals());
   it("posts the product cart and metadata and returns the hosted URL", async () => {
-    const fetchMock = vi.fn(async () =>
-      new Response(
-        JSON.stringify({ checkout_id: "chk_1234567890", checkout_url: "https://checkout.bachs.io/c/abc" }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      ),
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            checkout_id: "chk_1234567890",
+            checkout_url: "https://checkout.bachs.io/c/abc",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
     );
     vi.stubGlobal("fetch", fetchMock);
     const session = await createBachsCheckoutSession(config, {
@@ -195,7 +242,9 @@ describe("Bachs checkout sessions", () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://sandbox-api.bachs.io/v1/checkout-sessions");
     expect(init.method).toBe("POST");
-    expect((init.headers as Record<string, string>).authorization).toBe("Bearer sk_sandbox_test123");
+    expect((init.headers as Record<string, string>).authorization).toBe(
+      "Bearer sk_sandbox_test123",
+    );
     expect(JSON.parse(String(init.body))).toEqual({
       customer: { email: "buyer@example.com" },
       product_cart: [{ product_id: "prod_proplus123", quantity: 3 }],
@@ -203,10 +252,14 @@ describe("Bachs checkout sessions", () => {
     });
   });
   it("prices credit packs ad hoc and lets the hosted checkout collect the email", async () => {
-    const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ checkout_id: "chk_c", checkout_url: "https://checkout.bachs.io/c/x" }), {
-        status: 200,
-      }),
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ checkout_id: "chk_c", checkout_url: "https://checkout.bachs.io/c/x" }),
+          {
+            status: 200,
+          },
+        ),
     );
     vi.stubGlobal("fetch", fetchMock);
     await createBachsCheckoutSession(config, {
@@ -220,16 +273,182 @@ describe("Bachs checkout sessions", () => {
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(JSON.parse(String(init.body))).toEqual({
       product_cart: [
-        { product_id: "prod_credits123", quantity: 1, pricing: { price_type: "fixed", amount: "7.50" } },
+        {
+          product_id: "prod_credits123",
+          quantity: 1,
+          pricing: { price_type: "fixed", amount: "7.50" },
+        },
       ],
       metadata: { user_id: "user_2abc", purpose: "credits", usd: "7.50" },
     });
   });
+  it("prices run-hour top-ups ad hoc and echoes the hour quantity", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ checkout_id: "chk_h", checkout_url: "https://checkout.bachs.io/c/h" }),
+          { status: 200 },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await createBachsCheckoutSession(config, {
+      productId: "prod_runhours123",
+      planId: "run-hours",
+      userId: "user_2abc",
+      email: "buyer@example.com",
+      seats: 1,
+      amount: "5.00",
+      purpose: "run_hours",
+      hours: 10,
+    });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      customer: { email: "buyer@example.com" },
+      product_cart: [
+        {
+          product_id: "prod_runhours123",
+          quantity: 1,
+          pricing: { price_type: "fixed", amount: "5.00" },
+        },
+      ],
+      metadata: {
+        user_id: "user_2abc",
+        purpose: "run_hours",
+        usd: "5.00",
+        hours: "10",
+      },
+    });
+  });
+  it("prices a one-time plan pass from the product catalog with local currency options", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "GET") {
+        expect(String(input)).toBe("https://sandbox-api.bachs.io/v1/products/prod_pro123");
+        return Response.json({
+          price: {
+            price_type: "fixed",
+            currency: "USD",
+            amount: "20.00",
+            currency_options: [
+              { currency: "NGN", amount: "26999.00" },
+              { currency: "USD", amount: "20.00" },
+              { currency: "EUR", amount: "0" },
+            ],
+          },
+        });
+      }
+      return Response.json({
+        checkout_id: "chk_pass_1",
+        checkout_url: "https://checkout.bachs.io/c/pass",
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const session = await createBachsPlanPassCheckoutSession(
+      {
+        ...config,
+        successUrl: "https://axle.invalid/payment/success",
+        paymentMethodTypes: ["NGN_CARD", "CRYPTO"],
+      },
+      {
+        productId: "prod_pro123",
+        planId: "pro",
+        userId: "user_2abc",
+        email: "buyer@example.com",
+        seats: 2,
+      },
+    );
+    expect(session).toEqual({
+      checkoutId: "chk_pass_1",
+      checkoutUrl: "https://checkout.bachs.io/c/pass",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [, getInit] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(getInit.method).toBe("GET");
+    expect((getInit.headers as Record<string, string>).authorization).toBe(
+      "Bearer sk_sandbox_test123",
+    );
+    const [postUrl, postInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(postUrl).toBe("https://sandbox-api.bachs.io/v1/checkout-sessions");
+    expect(JSON.parse(String(postInit.body))).toEqual({
+      customer: { email: "buyer@example.com" },
+      pricing: {
+        currency: "USD",
+        amount: "40.00",
+        currency_options: { NGN: "53998.00" },
+      },
+      metadata: {
+        user_id: "user_2abc",
+        plan_id: "pro",
+        purpose: PLAN_PASS_PURPOSE,
+        seats: "2",
+      },
+      success_url: "https://axle.invalid/payment/success",
+      payment_method_types: ["NGN_CARD", "CRYPTO"],
+    });
+  });
+  it("omits currency_options when a product only has a base price", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "GET"
+        ? Response.json({
+            price: { price_type: "fixed", currency: "USD", amount: "20.00" },
+          })
+        : Response.json({
+            checkout_id: "chk_pass_base",
+            checkout_url: "https://checkout.bachs.io/c/base",
+          }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await createBachsPlanPassCheckoutSession(config, {
+      productId: "prod_pro123",
+      planId: "pro",
+      userId: "user_2abc",
+      email: null,
+      seats: 1,
+    });
+    const [, postInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(postInit.body))).toEqual({
+      pricing: { currency: "USD", amount: "20.00" },
+      metadata: { user_id: "user_2abc", plan_id: "pro", purpose: PLAN_PASS_PURPOSE },
+    });
+  });
+  it("rejects malformed product prices and maps catalog errors without leaking bodies", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          { error_code: "PRODUCT_NOT_FOUND", detail: "internal detail" },
+          { status: 404 },
+        ),
+      ),
+    );
+    const missing = await readBachsProductPrice(config, "prod_pro123").catch(
+      (caught: unknown) => caught,
+    );
+    expect(missing).toMatchObject({ status: 404, code: "PRODUCT_NOT_FOUND" });
+    expect((missing as Error).message).not.toContain("internal detail");
+
+    for (const price of [
+      { price_type: "custom", currency: "USD", amount: "20.00" },
+      { price_type: "fixed", currency: "usd", amount: "20.00" },
+      { price_type: "fixed", currency: "USD", amount: "0" },
+    ]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json({ price })),
+      );
+      await expect(readBachsProductPrice(config, "prod_pro123")).rejects.toBeInstanceOf(
+        BachsApiError,
+      );
+    }
+  });
   it("includes optional redirect and corridor fields when configured", async () => {
-    const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ checkout_id: "chk_1", checkout_url: "https://checkout.bachs.io/c/x" }), {
-        status: 200,
-      }),
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ checkout_id: "chk_1", checkout_url: "https://checkout.bachs.io/c/x" }),
+          {
+            status: 200,
+          },
+        ),
     );
     vi.stubGlobal("fetch", fetchMock);
     await createBachsCheckoutSession(
@@ -239,7 +458,14 @@ describe("Bachs checkout sessions", () => {
         cancelUrl: "https://axle.invalid/payment/cancelled",
         paymentMethodTypes: ["USD_CARD"],
       },
-      { productId: "prod_pro123", planId: "pro", userId: "user_2abc", email: "buyer@example.com", seats: 1, amount: null },
+      {
+        productId: "prod_pro123",
+        planId: "pro",
+        userId: "user_2abc",
+        email: "buyer@example.com",
+        seats: 1,
+        amount: null,
+      },
     );
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(JSON.parse(String(init.body))).toMatchObject({
@@ -248,8 +474,51 @@ describe("Bachs checkout sessions", () => {
       payment_method_types: ["USD_CARD"],
     });
   });
+  it("preserves the provider error code without leaking the response body", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          {
+            detail: "internal provider detail",
+            error_code: "CHECKOUT_CANNOT_SAVE_PAYMENT_METHOD",
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+    const error = await createBachsCheckoutSession(config, {
+      productId: "prod_pro123",
+      planId: "pro",
+      userId: "user_2abc",
+      email: "buyer@example.com",
+      seats: 1,
+      amount: null,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(BachsApiError);
+    expect(error).toMatchObject({ status: 400, code: "CHECKOUT_CANNOT_SAVE_PAYMENT_METHOD" });
+    expect((error as Error).message).not.toContain("internal provider detail");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error_code: "not a valid code!" }, { status: 400 })),
+    );
+    await expect(
+      createBachsCheckoutSession(config, {
+        productId: "prod_pro123",
+        planId: "pro",
+        userId: "user_2abc",
+        email: "buyer@example.com",
+        seats: 1,
+        amount: null,
+      }),
+    ).rejects.toMatchObject({ status: 400, code: null });
+  });
   it("maps provider failures to typed errors without leaking bodies", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("boom", { status: 500 })));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("boom", { status: 500 })),
+    );
     await expect(
       createBachsCheckoutSession(config, {
         productId: "prod_pro123",

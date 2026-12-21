@@ -15,6 +15,8 @@ import { createCloudScheduleRunner, type CloudScheduleRunner } from "./cloudSche
 import { createCloudScheduleStore } from "./cloudScheduleStore.ts";
 import { createCloudDatabase, createCloudJobStore } from "./cloudStore.ts";
 import { readGatewayCreditsConfig, type BindingFetch } from "./gateway.ts";
+import { createEmailRequestHandler } from "./emailHandler.ts";
+import { createEmailService, readEmailConfig, sendPlanPassEmails } from "./email.ts";
 import { createAccountRequestHandler, RequestValidationError } from "./handler.ts";
 import { createMongoConnection, type MongoConnection } from "./mongo.ts";
 
@@ -23,7 +25,7 @@ import { createMongoConnection, type MongoConnection } from "./mongo.ts";
  * handlers as the Node server; the only difference is bindings-supplied
  * configuration.
  *
- * Secrets to configure on the worker: MONGODB_URI, CLERK_ISSUER (and
+ * Secrets to configure on the worker: MONGODB_URI, RESEND_API_KEY, CLERK_ISSUER (and
  * optionally CLERK_JWKS_URL/CLERK_AUDIENCE), AXLE_CLOUD_CONFIG,
  * AXLE_BILLING_CONFIG, AXLE_BACHS_API_KEY, AXLE_PRO_BACHS_PRODUCT_ID,
  * AXLE_PRO_PLUS_BACHS_PRODUCT_ID (or the legacy AXLE_TEAM_BACHS_PRODUCT_ID),
@@ -64,12 +66,13 @@ export default {
     let connection: MongoConnection | null = null;
     try {
       connection = createMongoConnection(requireMongoUri(env));
-      const { runner } = await initialize(
+      const { runner, notifyPlanPasses } = await initialize(
         environmentRecord(env),
         serviceFetchers(env),
         connection.db,
       );
       if (runner) await runner.runDue();
+      await notifyPlanPasses?.().catch(() => undefined);
     } catch (error) {
       console.error("Cloud schedule trigger failed", {
         message: error instanceof Error ? error.message : "unknown",
@@ -83,6 +86,7 @@ export default {
 interface WorkerApplication {
   readonly handle: (request: Request) => Promise<Response>;
   readonly runner: CloudScheduleRunner | null;
+  readonly notifyPlanPasses?: () => Promise<{ checked: number; sent: number }>;
 }
 
 /**
@@ -99,6 +103,8 @@ async function initialize(
 ): Promise<WorkerApplication> {
   const config = readAccountApiConfig(env);
   const database = createAccountDatabase(config, db);
+  const emailConfig = readEmailConfig(env);
+  const email = createEmailService({ config: emailConfig, database });
   const authenticate = (authenticator ??= createAccountAuthenticator(config, fetchers.auth));
   const cloudConfig = readCloudConfig(env);
   const billingConfig = readBillingConfig(env);
@@ -106,7 +112,7 @@ async function initialize(
   const cloudDatabase = cloudConfig ? createCloudDatabase(db) : null;
   const cloudStore =
     cloudConfig && cloudDatabase
-      ? createCloudJobStore(cloudDatabase.query, cloudConfig, billingConfig)
+      ? createCloudJobStore(cloudDatabase.query, cloudConfig, billingConfig, email)
       : null;
   const cloudScheduleStore =
     cloudConfig && cloudDatabase
@@ -122,6 +128,7 @@ async function initialize(
           jobs: cloudStore,
           revisions: cloudRevisions,
           log: (message, detail) => console.error(message, detail),
+          email,
         })
       : null;
   const handleCloudRequest = createCloudRequestHandler({
@@ -142,10 +149,15 @@ async function initialize(
     billing: billingConfig,
     store: cloudStore,
     gateway: readGatewayCreditsConfig(env, fetchers.gateway),
+    email,
     internalToken: env.AXLE_INTERNAL_TOKEN?.trim() || null,
     authenticate,
     touchSession: database.touchSession,
     corsOrigin: config.corsOrigin,
+  });
+  const handleEmailRequest = createEmailRequestHandler({
+    email,
+    internalToken: env.AXLE_INTERNAL_TOKEN?.trim() || null,
   });
   const handleRequest = createAccountRequestHandler({
     database,
@@ -163,8 +175,13 @@ async function initialize(
     handle: async (request) =>
       (await handleCloudRequest(request)) ??
       (await handleBillingRequest(request)) ??
+      (await handleEmailRequest(request)) ??
       (await handleRequest(request)),
     runner: scheduleRunner,
+    notifyPlanPasses:
+      email && cloudStore
+        ? async () => sendPlanPassEmails(email, cloudStore)
+        : async () => ({ checked: 0, sent: 0 }),
   };
 }
 

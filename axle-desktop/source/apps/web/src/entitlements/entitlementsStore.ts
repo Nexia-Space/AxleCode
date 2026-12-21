@@ -1,4 +1,4 @@
-import type { CloudEntitlements } from "@axle/contracts";
+import type { CloudBillingView, CloudEntitlements } from "@axle/contracts";
 import { CloudJobsClient } from "@axle/client-runtime/cloud/jobs";
 
 import { readClerkAccountToken } from "../account/clerkRuntime";
@@ -16,7 +16,11 @@ import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 export type EntitlementsSnapshot =
   | { readonly status: "idle" }
   | { readonly status: "loading" }
-  | { readonly status: "ready"; readonly entitlements: CloudEntitlements | null }
+  | {
+      readonly status: "ready";
+      readonly entitlements: CloudEntitlements | null;
+      readonly billing: CloudBillingView | null;
+    }
   | { readonly status: "unavailable" };
 
 let snapshot: EntitlementsSnapshot = { status: "idle" };
@@ -46,20 +50,24 @@ export function entitlementsConfigured(): boolean {
 }
 
 /** Resolves the signed-in plan once per session; `force` refreshes it. */
-export function loadEntitlements(force = false): void {
+export function loadEntitlements(force = false): Promise<void> {
   const baseUrl = resolveCloudPublicConfig().accountApiUrl;
   if (baseUrl === null) {
     publish({ status: "unavailable" });
-    return;
+    return Promise.resolve();
   }
-  if (inflight !== null) return;
-  if (!force && snapshot.status === "ready") return;
+  if (inflight !== null) return inflight;
+  if (!force && snapshot.status === "ready") return Promise.resolve();
   if (snapshot.status !== "ready") publish({ status: "loading" });
   const client = new CloudJobsClient({ baseUrl, getToken: readClerkAccountToken });
   inflight = client
     .getBilling()
     .then((billing) => {
-      publish({ status: "ready", entitlements: billing.account.entitlements });
+      publish({
+        status: "ready",
+        entitlements: billing.account.entitlements,
+        billing,
+      });
     })
     .catch(() => {
       // A failed lookup must never lock a paying account out of local features.
@@ -68,6 +76,7 @@ export function loadEntitlements(force = false): void {
     .finally(() => {
       inflight = null;
     });
+  return inflight;
 }
 
 /** Signed-out sessions carry no plan, so nothing is gated. */

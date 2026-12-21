@@ -141,3 +141,47 @@ export function installedCommandFromLaunchdPlist(plistText: string): string | nu
   if (command === undefined || command.length === 0) return null;
   return command.replaceAll("&lt;", "<").replaceAll("&amp;", "&");
 }
+
+/**
+ * How long an installed service was told to live.
+ *
+ * The value is recorded inside the unit rather than only in app settings,
+ * because the service outlives the app that wrote it: after an upgrade, or
+ * after the settings file is reset, the unit is the only evidence of whether
+ * the daemon is supposed to come back at login. `null` means the unit predates
+ * lifetime support, so its behavior is unknown and the caller should rewrite it.
+ */
+export type InstalledDaemonLifetime = "always-on" | "until-shutdown" | "while-open";
+
+const isInstalledDaemonLifetime = (value: string): value is InstalledDaemonLifetime =>
+  value === "always-on" || value === "until-shutdown" || value === "while-open";
+
+/** The lifetime a written systemd unit records, or null when it has none. */
+export function installedLifetimeFromSystemdUnit(unitText: string): InstalledDaemonLifetime | null {
+  const match = /^# AxleLifetime=(.+)$/m.exec(unitText);
+  const value = match?.[1]?.trim();
+  return value !== undefined && isInstalledDaemonLifetime(value) ? value : null;
+}
+
+/** The host a written systemd unit records, or null when it has none. */
+export function installedHostFromSystemdUnit(unitText: string): string | null {
+  const match = /^# AxleHost=(.+)$/m.exec(unitText);
+  const value = match?.[1]?.trim();
+  return value !== undefined && value.length > 0 ? value : null;
+}
+
+/** The lifetime a written launchd plist records, or null when it has none. */
+export function installedLifetimeFromLaunchdPlist(
+  plistText: string,
+): InstalledDaemonLifetime | null {
+  const match = /<key>AxleLifetime<\/key>\s*<string>([^<]*)<\/string>/.exec(plistText);
+  const value = match?.[1]?.trim();
+  return value !== undefined && isInstalledDaemonLifetime(value) ? value : null;
+}
+
+/** The host a written launchd plist records, or null when it has none. */
+export function installedHostFromLaunchdPlist(plistText: string): string | null {
+  const match = /<key>AxleHost<\/key>\s*<string>([^<]*)<\/string>/.exec(plistText);
+  const value = match?.[1]?.trim();
+  return value !== undefined && value.length > 0 ? value : null;
+}

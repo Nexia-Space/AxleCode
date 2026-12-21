@@ -32,13 +32,28 @@ export const cloudConfigFixture: CloudConfig = {
 };
 export const billingConfigFixture: BillingConfig = {
   plans: [
-    { planId: "free", cloudJobsEnabled: false, monthlyCredits: 0, maxConcurrentJobs: 1 },
+    {
+      planId: "free",
+      cloudJobsEnabled: false,
+      monthlyCredits: 0,
+      maxConcurrentJobs: 1,
+      cloudCopyEnabled: false,
+      cloudStorageLimitGb: 0,
+      runMachineEnabled: false,
+      monthlyRunHours: 0,
+      extraRunHoursEnabled: false,
+    },
     {
       planId: "pro",
       cloudJobsEnabled: true,
       monthlyCredits: 120,
       maxConcurrentJobs: 4,
       gatewayCredits: 2_000,
+      cloudCopyEnabled: true,
+      cloudStorageLimitGb: 10,
+      runMachineEnabled: true,
+      monthlyRunHours: 60,
+      extraRunHoursEnabled: true,
     },
     {
       planId: "pro-plus",
@@ -46,6 +61,11 @@ export const billingConfigFixture: BillingConfig = {
       monthlyCredits: 300,
       maxConcurrentJobs: 6,
       gatewayCredits: 4_000,
+      cloudCopyEnabled: true,
+      cloudStorageLimitGb: 50,
+      runMachineEnabled: true,
+      monthlyRunHours: 120,
+      extraRunHoursEnabled: true,
     },
     {
       planId: "ultra",
@@ -53,6 +73,11 @@ export const billingConfigFixture: BillingConfig = {
       monthlyCredits: 1_000,
       maxConcurrentJobs: 8,
       gatewayCredits: 10_000,
+      cloudCopyEnabled: true,
+      cloudStorageLimitGb: 100,
+      runMachineEnabled: true,
+      monthlyRunHours: 240,
+      extraRunHoursEnabled: true,
     },
   ],
   defaultPlanId: "free",

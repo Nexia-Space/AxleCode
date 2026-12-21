@@ -134,6 +134,25 @@ interface SessionDoc {
   revokedAt: Date | null;
 }
 
+interface AccountEmailDoc {
+  _id: string;
+  email: string;
+  source: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+interface EmailDeliveryDoc {
+  _id: string;
+  userId: string;
+  template: string;
+  status: "sending" | "sent" | "failed";
+  attempts: number;
+  providerMessageId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 interface UsageModelDoc {
   _id: unknown;
   userId: string;
@@ -192,7 +211,86 @@ export function createAccountDatabase(
     ]);
   };
 
+  const rememberAccountEmail = async (
+    userId: string,
+    email: string,
+    source?: string,
+  ): Promise<void> => {
+    const normalized = normalizeEmail(email);
+    if (!normalized) return;
+    const now = new Date();
+    await db.collection<AccountEmailDoc>("axle_account_emails").updateOne(
+      { _id: userId },
+      {
+        $set: {
+          email: normalized,
+          source: source ? source.slice(0, 40) : null,
+          updatedAt: now,
+        },
+        $setOnInsert: { createdAt: now },
+      },
+      { upsert: true },
+    );
+  };
+
+  const accountEmail = async (userId: string): Promise<string | null> => {
+    const doc = await db
+      .collection<AccountEmailDoc>("axle_account_emails")
+      .findOne({ _id: userId });
+    return doc ? normalizeEmail(doc.email) : null;
+  };
+
+  const claimEmailDelivery = async (
+    dedupeKey: string,
+    input: { readonly userId: string; readonly template: string },
+  ): Promise<boolean> => {
+    const deliveries = db.collection<EmailDeliveryDoc>("axle_email_deliveries");
+    const now = new Date();
+    try {
+      await deliveries.insertOne({
+        _id: dedupeKey,
+        userId: input.userId,
+        template: input.template,
+        status: "sending",
+        attempts: 1,
+        providerMessageId: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      return true;
+    } catch (error) {
+      if (!isDuplicateKeyError(error)) throw error;
+      const retried = await deliveries.updateOne(
+        { _id: dedupeKey, status: "failed" },
+        { $set: { status: "sending", updatedAt: now }, $inc: { attempts: 1 } },
+      );
+      return retried.modifiedCount === 1;
+    }
+  };
+
+  const completeEmailDelivery = async (
+    dedupeKey: string,
+    input: {
+      readonly status: "sent" | "failed";
+      readonly providerMessageId: string | null;
+    },
+  ): Promise<void> => {
+    await db.collection<EmailDeliveryDoc>("axle_email_deliveries").updateOne(
+      { _id: dedupeKey },
+      {
+        $set: {
+          status: input.status,
+          providerMessageId: input.providerMessageId,
+          updatedAt: new Date(),
+        },
+      },
+    );
+  };
+
   const touchSession = async (principal: AccountPrincipal): Promise<void> => {
+    if (principal.email) {
+      await rememberAccountEmail(principal.userId, principal.email, "auth").catch(() => undefined);
+    }
     if (!principal.sessionId) return;
     const sessions = db.collection<SessionDoc>("axle_account_sessions");
     const now = new Date();
@@ -457,6 +555,10 @@ export function createAccountDatabase(
   return {
     migrate,
     ensureAccount,
+    rememberAccountEmail,
+    accountEmail,
+    claimEmailDelivery,
+    completeEmailDelivery,
     touchSession,
     getAccount,
     updateProfile,
@@ -482,6 +584,19 @@ function timestampOrNull(value: Date | string | null | undefined): string | null
 function toCount(value: unknown): number {
   const parsed = typeof value === "number" ? value : Number(value ?? 0);
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0;
+}
+
+function normalizeEmail(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  if (
+    normalized.length === 0 ||
+    normalized.length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(normalized)
+  ) {
+    return null;
+  }
+  return normalized;
 }
 
 function nonNegativeCount(value: number | undefined): number {

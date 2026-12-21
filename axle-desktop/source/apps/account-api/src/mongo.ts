@@ -61,6 +61,8 @@ export async function ensureMongoIndexes(db: Db): Promise<void> {
   await Promise.all([
     db.collection("axle_account_devices").createIndex({ userId: 1, lastSeenAt: -1 }),
     db.collection("axle_account_sessions").createIndex({ userId: 1, lastSeenAt: -1 }),
+    db.collection("axle_account_emails").createIndex({ email: 1 }),
+    db.collection("axle_email_deliveries").createIndex({ userId: 1, createdAt: -1 }),
     db
       .collection("axle_account_usage_events")
       .createIndex({ userId: 1, eventId: 1 }, { unique: true }),
@@ -107,5 +109,6 @@ export async function ensureMongoIndexes(db: Db): Promise<void> {
       .collection("axle_credit_ledger")
       .createIndex({ userId: 1, idempotencyKey: 1 }, { unique: true }),
     db.collection("axle_credit_ledger").createIndex({ userId: 1, entryId: -1 }),
+    db.collection("axle_billing_subscriptions").createIndex({ expiresAt: 1 }),
   ]);
 }
