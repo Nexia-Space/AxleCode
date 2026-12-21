@@ -63,6 +63,9 @@ export const ClientSettingsSchema = Schema.Struct({
   profileImage: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   autoOpenPlanSidebar: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   focusMode: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  persistentBrowserProfileEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
   confirmThreadArchive: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   confirmThreadDelete: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   dismissedProviderUpdateNotificationKeys: Schema.Array(TrimmedNonEmptyString).pipe(
@@ -683,6 +686,7 @@ export const ClientSettingsPatch = Schema.Struct({
     ),
   ),
   focusMode: Schema.optionalKey(Schema.Boolean),
+  persistentBrowserProfileEnabled: Schema.optionalKey(Schema.Boolean),
   sidebarProjectGroupingMode: Schema.optionalKey(SidebarProjectGroupingMode),
   sidebarProjectGroupingOverrides: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, SidebarProjectGroupingMode),

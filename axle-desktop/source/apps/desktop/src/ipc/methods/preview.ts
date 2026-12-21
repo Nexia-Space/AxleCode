@@ -186,8 +186,10 @@ export const getPreviewConfig = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.preview.getConfig")(function* ({ environmentId }) {
     const manager = yield* PreviewManager.PreviewManager;
     yield* manager.getBrowserSession(environmentId);
+    yield* manager.getTemporaryBrowserSession;
     return {
       partition: yield* manager.getBrowserPartition(environmentId),
+      temporaryPartition: yield* manager.getTemporaryBrowserPartition,
       webPreferences: PREVIEW_WEBVIEW_PREFERENCES,
       preloadUrl: NodeURL.pathToFileURL(`${__dirname}/preview-pick-preload.cjs`).href,
     };

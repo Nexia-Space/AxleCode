@@ -588,6 +588,45 @@ pub async fn valid_codex_credentials() -> anyhow::Result<CodexCredentials> {
     Ok(credentials)
 }
 
+/// Reads the ChatGPT workspace account ID that the plan-usage endpoint expects.
+/// Access tokens from the official plan-usage flow are JWTs; an opaque token
+/// simply omits the header and the request fails closed.
+fn chatgpt_account_id(access_token: &str) -> Option<String> {
+    let payload = access_token.split('.').nth(1)?;
+    let decoded = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    claims
+        .get("https://api.openai.com/auth")
+        .and_then(|auth| auth.get("chatgpt_account_id"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+}
+
+/// Reads the ChatGPT subscription rate limits that the usage dashboard shows.
+pub async fn codex_usage() -> anyhow::Result<serde_json::Value> {
+    let credentials = valid_codex_credentials().await?;
+    let mut request = Client::new()
+        .get("https://chatgpt.com/backend-api/wham/usage")
+        .bearer_auth(&credentials.access)
+        .header(reqwest::header::ACCEPT, "application/json");
+    if let Some(account_id) = chatgpt_account_id(&credentials.access) {
+        request = request.header("chatgpt-account-id", account_id);
+    }
+    let usage: serde_json::Value = request
+        .send()
+        .await?
+        .error_for_status()
+        .map_err(|error| anyhow::anyhow!("ChatGPT subscription usage request failed: {error}"))?
+        .json()
+        .await?;
+    anyhow::ensure!(
+        usage.is_object(),
+        "ChatGPT returned an invalid subscription usage response"
+    );
+    Ok(usage)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,6 +640,20 @@ mod tests {
         assert!(!has_chatgpt_plan_scope(
             "openid offline_access resource.invoke"
         ));
+    }
+
+    #[test]
+    fn reads_chatgpt_account_id_from_jwt_claims() {
+        let claims = json!({
+            "https://api.openai.com/auth": { "chatgpt_account_id": "acct_123" }
+        });
+        let token = format!(
+            "e30.{}.signature",
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        assert_eq!(chatgpt_account_id(&token).as_deref(), Some("acct_123"));
+        assert_eq!(chatgpt_account_id("opaque-token"), None);
+        assert_eq!(chatgpt_account_id(""), None);
     }
 
     #[test]

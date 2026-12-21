@@ -5,6 +5,7 @@ import { FILL_PREVIEW_VIEWPORT } from "@axle/contracts";
 import { useEffect, useMemo } from "react";
 
 import { isElectron } from "~/env";
+import { useClientSettings } from "~/hooks/useSettings";
 import { useTheme } from "~/hooks/useTheme";
 import { useActivePreviewSessions } from "~/previewStateStore";
 
@@ -14,6 +15,9 @@ import { HostedBrowserWebview } from "./HostedBrowserWebview";
 
 export function ElectronBrowserHost() {
   const { resolvedTheme } = useTheme();
+  const persistentBrowserProfileEnabled = useClientSettings(
+    (settings) => settings.persistentBrowserProfileEnabled,
+  );
   const previewByThreadKey = useActivePreviewSessions();
   const sessions = useMemo(
     () =>
@@ -78,12 +82,15 @@ export function ElectronBrowserHost() {
         const url = snapshot.navStatus._tag === "Idle" ? null : snapshot.navStatus.url;
         return (
           <HostedBrowserWebview
-            key={snapshot.tabId}
+            // Electron cannot change a webview partition in place. Remount on
+            // profile-mode changes so the new partition takes effect.
+            key={`${snapshot.tabId}:${persistentBrowserProfileEnabled ? "persistent" : "temporary"}`}
             threadRef={threadRef}
             tabId={snapshot.tabId}
             initialUrl={url}
             viewport={snapshot.viewport ?? FILL_PREVIEW_VIEWPORT}
             zoomFactor={zoomFactor}
+            persistentBrowserProfileEnabled={persistentBrowserProfileEnabled}
           />
         );
       })}

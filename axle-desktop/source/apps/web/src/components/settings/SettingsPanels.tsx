@@ -439,6 +439,10 @@ export function useSettingsRestore(onRestored?: () => void) {
       ...(settings.diffIgnoreWhitespace !== DEFAULT_UNIFIED_SETTINGS.diffIgnoreWhitespace
         ? ["Diff whitespace changes"]
         : []),
+      ...(settings.persistentBrowserProfileEnabled !==
+      DEFAULT_UNIFIED_SETTINGS.persistentBrowserProfileEnabled
+        ? ["Persistent browser profile"]
+        : []),
       ...(settings.enableAssistantStreaming !== DEFAULT_UNIFIED_SETTINGS.enableAssistantStreaming
         ? ["Assistant output"]
         : []),
@@ -459,6 +463,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       isGitWritingModelDirty,
       settings.addProjectBaseDirectory,
       settings.diffIgnoreWhitespace,
+      settings.persistentBrowserProfileEnabled,
       settings.automaticGitFetchInterval,
       settings.enableAssistantStreaming,
       settings.streamingTextAnimation,
@@ -484,6 +489,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
       wordWrap: DEFAULT_UNIFIED_SETTINGS.wordWrap,
       diffIgnoreWhitespace: DEFAULT_UNIFIED_SETTINGS.diffIgnoreWhitespace,
+      persistentBrowserProfileEnabled:
+        DEFAULT_UNIFIED_SETTINGS.persistentBrowserProfileEnabled,
       sidebarThreadPreviewCount: DEFAULT_UNIFIED_SETTINGS.sidebarThreadPreviewCount,
       enableAssistantStreaming: DEFAULT_UNIFIED_SETTINGS.enableAssistantStreaming,
       streamingTextAnimation: DEFAULT_UNIFIED_SETTINGS.streamingTextAnimation,
@@ -569,6 +576,36 @@ export function GeneralSettingsPanel() {
           }
           control={<ThemePreferenceControl value={theme} onChange={setTheme} />}
         />
+
+        {isElectron ? (
+          <SettingsRow
+            title="Persistent browser profile"
+            description="Keep website sign-ins across Axle restarts and share them across browser tabs. Turn off for temporary sessions."
+            resetAction={
+              settings.persistentBrowserProfileEnabled !==
+              DEFAULT_UNIFIED_SETTINGS.persistentBrowserProfileEnabled ? (
+                <SettingResetButton
+                  label="persistent browser profile"
+                  onClick={() =>
+                    updateSettings({
+                      persistentBrowserProfileEnabled:
+                        DEFAULT_UNIFIED_SETTINGS.persistentBrowserProfileEnabled,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                checked={settings.persistentBrowserProfileEnabled}
+                onCheckedChange={(checked) =>
+                  updateSettings({ persistentBrowserProfileEnabled: Boolean(checked) })
+                }
+                aria-label="Persistent browser profile"
+              />
+            }
+          />
+        ) : null}
 
         <SettingsRow
           title="Focus mode"

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CheckIcon, RotateCcwIcon } from "lucide-react";
+import { CheckIcon, PlusIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 
 import {
   APPEARANCE_THEMES as THEMES,
@@ -31,10 +31,40 @@ const CORNER_STYLE_OPTIONS = [
 export function AppearanceSettingsPanel() {
   const { theme: mode, setTheme: setMode } = useTheme();
   const [appearance, setAppearance] = useState(readAppearance);
+  const [themeName, setThemeName] = useState("");
   useEffect(() => applyAppearance(appearance), [appearance]);
 
   const update = (next: Partial<typeof appearance>) => {
     setAppearance((current) => ({ ...current, ...next }));
+  };
+
+  const saveTheme = () => {
+    const name = themeName.trim();
+    if (!name) return;
+    const accent =
+      appearance.customColor ??
+      [...THEMES, ...appearance.customThemes].find((item) => item.id === appearance.theme)
+        ?.accent ??
+      "#a78bfa";
+    const id = `custom-${crypto.randomUUID()}`;
+    update({
+      customThemes: [...appearance.customThemes, { id, name, accent }],
+      theme: id,
+      customColor: null,
+    });
+    setThemeName("");
+  };
+
+  const removeTheme = (id: string) => {
+    update({
+      customThemes: appearance.customThemes.filter((item) => item.id !== id),
+      ...(appearance.theme === id ? { theme: "default", customColor: null } : {}),
+    });
+  };
+
+  const resetAppearance = () => {
+    setMode("system");
+    setAppearance((current) => ({ ...DEFAULT_APPEARANCE, customThemes: current.customThemes }));
   };
 
   return (
@@ -47,10 +77,7 @@ export function AppearanceSettingsPanel() {
         <Button
           variant="outline"
           size="sm"
-          onClick={() => {
-            setMode("system");
-            update({ ...DEFAULT_APPEARANCE });
-          }}
+          onClick={resetAppearance}
         >
           <RotateCcwIcon className="size-3.5" />
           Reset
@@ -85,6 +112,47 @@ export function AppearanceSettingsPanel() {
             })}
           </div>
         </SettingsRow>
+        {appearance.customThemes.length > 0 ? (
+          <SettingsRow
+            title="Your themes"
+            description="Themes you've created for this device."
+            className="pt-2 pb-0"
+          >
+            <div className="grid grid-cols-3 gap-1 py-2 sm:grid-cols-6">
+              {appearance.customThemes.map((item) => {
+                const selected = appearance.theme === item.id;
+                return (
+                  <div key={item.id} className="group relative">
+                    <button
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => update({ theme: item.id, customColor: null })}
+                      className={`flex min-h-16 w-full flex-col items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs transition-colors hover:bg-muted/60 ${selected ? "bg-accent/30 text-foreground" : "text-muted-foreground"}`}
+                    >
+                      <span
+                        className={`grid size-6 place-items-center rounded-full ring-1 ring-border/60 ${selected ? "ring-2 ring-primary/70 ring-offset-2 ring-offset-card" : ""}`}
+                        style={{ backgroundColor: item.accent }}
+                      >
+                        {selected ? (
+                          <CheckIcon className="size-3" style={{ color: "#111" }} />
+                        ) : null}
+                      </span>
+                      <span className="max-w-full truncate font-medium">{item.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${item.name} theme`}
+                      onClick={() => removeTheme(item.id)}
+                      className="absolute right-0.5 top-0.5 grid size-6 place-items-center rounded text-muted-foreground opacity-70 hover:bg-destructive/10 hover:text-destructive"
+                    >
+                      <Trash2Icon className="size-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </SettingsRow>
+        ) : null}
         <SettingsRow
           title="Custom accent color"
           description="Pick any accent color to personalize buttons and highlights."
@@ -95,7 +163,9 @@ export function AppearanceSettingsPanel() {
               type="color"
               value={
                 appearance.customColor ??
-                THEMES.find((item) => item.id === appearance.theme)?.accent ??
+                [...THEMES, ...appearance.customThemes].find(
+                  (item) => item.id === appearance.theme,
+                )?.accent ??
                 "#a78bfa"
               }
               onChange={(event) => update({ customColor: event.currentTarget.value })}
@@ -103,6 +173,23 @@ export function AppearanceSettingsPanel() {
             />
           }
         />
+        <div className="flex flex-col gap-2 px-3 pb-3 sm:flex-row">
+          <input
+            aria-label="New theme name"
+            value={themeName}
+            onChange={(event) => setThemeName(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") saveTheme();
+            }}
+            maxLength={32}
+            placeholder="Name your theme"
+            className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          />
+          <Button variant="outline" size="sm" disabled={!themeName.trim()} onClick={saveTheme}>
+            <PlusIcon className="size-3.5" />
+            Save theme
+          </Button>
+        </div>
       </SettingsSection>
       <SettingsSection title="Display and interaction" className="space-y-2">
         <SettingsRow
@@ -199,10 +286,7 @@ export function AppearanceSettingsPanel() {
         <Button
           variant="outline"
           size="sm"
-          onClick={() => {
-            setMode("system");
-            update({ ...DEFAULT_APPEARANCE });
-          }}
+          onClick={resetAppearance}
         >
           <RotateCcwIcon className="size-3.5" />
           Reset appearance
