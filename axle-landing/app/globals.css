@@ -329,10 +329,10 @@ html.lenis body {
 	pointer-events: none;
 }
 .hero-headline {
-	font-size: clamp(33px, 3.42vw, 51px);
+	font-size: clamp(36px, 3.75vw, 56px);
 	line-height: 1.23;
 	font-weight: 550;
-	letter-spacing: -1.9px;
+	letter-spacing: -2.05px;
 	color: #aaa;
 }
 .headline-mask {
@@ -2138,7 +2138,7 @@ html.lenis body {
 		min-height: 72px;
 	}
 	.hero-headline {
-		font-size: clamp(33px, 4vw, 46px);
+		font-size: clamp(35px, 4.3vw, 50px);
 	}
 	.home-hero {
 		padding-top: 166px;
@@ -2246,8 +2246,8 @@ html.lenis body {
 		padding-top: 141px;
 	}
 	.hero-headline {
-		font-size: clamp(29px, 5.5vw, 40px);
-		letter-spacing: -1.15px;
+		font-size: clamp(30px, 5.9vw, 43px);
+		letter-spacing: -1.2px;
 		line-height: 1.22;
 	}
 	.headline-mask {

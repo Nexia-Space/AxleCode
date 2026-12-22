@@ -32,6 +32,17 @@ export function detectMobileOS(): MobileOS | null {
   const ua = navigator.userAgent.toLowerCase();
   if (/android/.test(ua)) return "android";
   if (/iphone|ipad|ipod/.test(ua) || (/macintosh/.test(ua) && /mobile\/\w+/.test(ua))) return "ios";
+  // Mobile browsers in "desktop site" mode report desktop UAs (Android -> Linux,
+  // iOS/iPadOS -> Mac). The primary pointer is still a touch screen, so use that
+  // to keep showing the phone icon instead of falling back to the desktop OS.
+  if (typeof window === "undefined" || !window.matchMedia) return null;
+  if (/cros/.test(ua)) return null;
+  const touchPrimary = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+  if (!touchPrimary || !(navigator.maxTouchPoints > 0)) return null;
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const platform = (nav.userAgentData?.platform || nav.platform || "").toLowerCase();
+  if (platform.includes("mac") || /macintosh|mac os x/.test(ua)) return "ios";
+  if (platform.includes("linux") || platform.includes("x11") || /linux|x11/.test(ua)) return "android";
   return null;
 }
 
