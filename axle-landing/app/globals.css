@@ -209,6 +209,18 @@ html.lenis body {
 .download-mobile-label {
 	display: none;
 }
+.download-mobile-active .download-os-icon,
+.download-mobile-active .download-os-label {
+	display: none;
+}
+.download-mobile-active .download-mobile-icon {
+	display: block;
+	width: 17px;
+	height: 17px;
+}
+.download-mobile-active .download-mobile-label {
+	display: inline;
+}
 .site-header {
 	position: fixed;
 	top: 32px;

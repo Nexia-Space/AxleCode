@@ -64,17 +64,24 @@ export function DownloadButton({
   mobileLabel?: string;
 }) {
   const [os, setOs] = useState<OS | null>(null);
-  useEffect(() => setOs(detectOS()), []);
+  const [mobileOS, setMobileOS] = useState<MobileOS | null>(null);
+  useEffect(() => {
+    setOs(detectOS());
+    setMobileOS(detectMobileOS());
+  }, []);
   const Icon = os === "mac" ? AppleIcon : os === "windows" ? WindowsIcon : os === "linux" ? LinuxIcon : null;
+  const MobileIcon = mobileOS === "ios" ? AppleIcon : Smartphone;
+  const isMobile = Boolean(mobileLabel && mobileOS);
   const osIconClass = `${iconClassName}${mobileLabel ? " download-os-icon" : ""}`;
   const osLogoClass = `${logoClassName}${mobileLabel ? " download-os-icon" : ""}`;
+  const classes = [className, isMobile ? "download-mobile-active" : null].filter(Boolean).join(" ");
   return (
-    <Button href={href} className={className} variant={variant} size={size} ariaLabel={mobileLabel ? undefined : (os ? OS_LABELS[os] : "Download Axle")}>
+    <Button href={href} className={classes || undefined} variant={variant} size={size} ariaLabel={mobileLabel ? undefined : (os ? OS_LABELS[os] : "Download Axle")}>
       {Icon ? <Icon className={osIconClass} /> : <LogoMark className={osLogoClass} />}
       <span className={mobileLabel ? "download-os-label" : undefined}>{os ? OS_LABELS[os] : "Download Axle"}</span>
       {mobileLabel ? (
         <>
-          <Smartphone className="download-mobile-icon" aria-hidden="true" />
+          <MobileIcon className="download-mobile-icon" />
           <span className="download-mobile-label">{mobileLabel}</span>
         </>
       ) : null}
