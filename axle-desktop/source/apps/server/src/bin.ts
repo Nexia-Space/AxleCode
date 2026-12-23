@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import * as NodeNet from "node:net";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -10,6 +12,10 @@ import { sharedServerCommandFlags } from "./cli/config.ts";
 import { projectCommand } from "./cli/project.ts";
 import { runServerCommand, serveCommand, startCommand } from "./cli/server.ts";
 import { daemonCommand } from "./daemon.ts";
+
+// Node gives each address 250ms to connect, which a tethered or mobile link
+// often exceeds, so outbound calls (the relay above all) fail at random.
+NodeNet.setDefaultAutoSelectFamilyAttemptTimeout(3_000);
 
 const CliRuntimeLayer = Layer.mergeAll(NodeServices.layer, NetService.layer);
 
