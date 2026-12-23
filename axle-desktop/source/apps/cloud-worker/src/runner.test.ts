@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import type { CloudJob, CloudJobLease, CloudJobState } from "@axle/contracts";
+import type { CloudJob, CloudJobLease, CloudJobResult, CloudJobState } from "@axle/contracts";
 import {
   CloudControlPlaneError,
   type CloudControlPlane,
@@ -54,6 +54,11 @@ class ScriptedControlPlane {
   heartbeatCount = 0;
   cancelAfterHeartbeats: number | null = null;
   failHeartbeatWith: CloudControlPlaneError | null = null;
+  failUploadWith: CloudControlPlaneError | null = null;
+  readonly uploads: Array<{
+    readonly artifact: CloudJobResult["artifacts"][number];
+    readonly contents: string;
+  }> = [];
   /** When set, every waiting_for_approval update is answered with this payload. */
   autoApprovalPayload: string | null = null;
   response: CloudJobLease["response"] = null;
@@ -136,6 +141,21 @@ class ScriptedControlPlane {
       this.response = null;
     }
     return this.job;
+  }
+
+  async uploadArtifact(
+    _environmentId: string,
+    _jobId: string,
+    _lease: WorkerLeaseRef,
+    artifact: CloudJobResult["artifacts"][number],
+    bytes: Uint8Array,
+  ): Promise<void> {
+    const failure = this.failUploadWith;
+    if (failure !== null) throw failure;
+    this.uploads.push({
+      artifact,
+      contents: Buffer.from(bytes).toString("utf8"),
+    });
   }
 }
 
@@ -368,6 +388,9 @@ describe("CloudJobRunner", () => {
       expect(artifact.sha256).toMatch(/^[a-f0-9]{64}$/u);
       expect(artifact.sizeBytes).toBeGreaterThan(0);
     }
+    expect(h.controlPlane.uploads).toHaveLength(2);
+    expect(h.controlPlane.uploads[0]!.contents).toContain('"type":"result"');
+    expect(h.controlPlane.uploads[1]!.contents).toContain("+agent change");
 
     const approvalLines = await readApprovalDecisions(h.stagingDir);
     expect(approvalLines).toEqual([
@@ -398,6 +421,25 @@ describe("CloudJobRunner", () => {
       NodePath.join(h.artifactRoot, "jobs", h.job.jobId, "log", "session.ndjson"),
     );
     expect(stored.isFile()).toBe(true);
+  });
+
+  it("fails the job as artifact_failed when an artifact cannot reach storage", async () => {
+    const h = await createHarness();
+    h.controlPlane.failUploadWith = new CloudControlPlaneError("storage_unavailable", 503);
+    const runPromise = new CloudJobRunner(h.deps).run(
+      "linux-standard",
+      cloudJobLeaseFixture(h.job),
+    );
+    await waitFor(() => h.agents.length === 1);
+    const agent = h.agents[0]!;
+    agent.push({ type: "result", response: "done", sessionId: "session-1" });
+    agent.push({ type: "shutdown" });
+    agent.exitWith({ code: 0, signal: null, spawnError: null, stderrTail: "" });
+    await runPromise;
+
+    expect(h.controlPlane.states()).toEqual(["running", "finalizing", "failed"]);
+    expect(h.controlPlane.updates.at(-1)?.update.failureCode).toBe("artifact_failed");
+    expect(h.controlPlane.updates.some((entry) => entry.state === "completed")).toBe(false);
   });
 
   it("runs scheduled jobs full-access with no approval round trip", async () => {

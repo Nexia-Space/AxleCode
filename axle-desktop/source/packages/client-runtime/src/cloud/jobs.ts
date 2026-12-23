@@ -8,7 +8,7 @@ import {
   CloudJobResponseInput,
   CloudRunHoursSummary,
 } from "@axle/contracts";
-import type { CloudEnvironmentSummary } from "@axle/contracts";
+import type { CloudEnvironmentSummary, CloudJobResult } from "@axle/contracts";
 import * as Schema from "effect/Schema";
 
 /**
@@ -86,6 +86,14 @@ export interface CloudJobsCreateResult {
   readonly created: boolean;
 }
 
+export type CloudJobArtifact = CloudJobResult["artifacts"][number];
+
+export interface CloudJobArtifactDownload {
+  readonly artifact: CloudJobArtifact;
+  readonly blob: Blob;
+  readonly filename: string;
+}
+
 export class CloudJobsClient {
   private readonly baseUrl: string;
   private readonly getToken: () => Promise<string | null>;
@@ -140,6 +148,58 @@ export class CloudJobsClient {
       path: `/v1/cloud/jobs/${encodeURIComponent(jobId)}`,
       decode: decodeJob,
     });
+  }
+
+  /**
+   * `GET /v1/cloud/jobs/{jobId}/artifacts/{kind}/{name}` — verifies the
+   * response against the manifest before returning it for a local save.
+   */
+  async downloadArtifact(
+    jobId: string,
+    artifact: CloudJobArtifact,
+  ): Promise<CloudJobArtifactDownload> {
+    const filename = artifact.storageKey.split("/").at(-1) ?? "";
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(filename)) {
+      throw new CloudJobsApiError({ code: "unexpected_response", status: 0 });
+    }
+    const token = await this.getToken();
+    if (token === null) {
+      throw new CloudJobsApiError({ code: "unauthorized", status: 401 });
+    }
+    const path = `/v1/cloud/jobs/${encodeURIComponent(jobId)}/artifacts/${artifact.kind}/${encodeURIComponent(filename)}`;
+    const url = new URL(path, `${this.baseUrl}/`).toString();
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, {
+        method: "GET",
+        headers: { authorization: `Bearer ${token}` },
+        credentials: "omit",
+      });
+    } catch {
+      throw new CloudJobsApiError({ code: "network_error", status: 0 });
+    }
+    if (!response.ok) throw await this.responseError(response);
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await response.arrayBuffer();
+    } catch {
+      throw new CloudJobsApiError({ code: "unexpected_response", status: response.status });
+    }
+    const digest = await sha256Hex(bytes);
+    if (
+      bytes.byteLength !== artifact.sizeBytes ||
+      response.headers.get("x-axle-artifact-sha256") !== artifact.sha256 ||
+      digest !== artifact.sha256
+    ) {
+      throw new CloudJobsApiError({ code: "unexpected_response", status: response.status });
+    }
+    return {
+      artifact,
+      blob: new Blob([bytes], {
+        type: response.headers.get("content-type") ?? "application/octet-stream",
+      }),
+      filename,
+    };
   }
 
   /** `GET /v1/cloud/jobs/{jobId}/events` — cursor paginated. */
@@ -260,21 +320,7 @@ export class CloudJobsClient {
     }
 
     if (!response.ok) {
-      let code = `http_${response.status}`;
-      try {
-        const payload: unknown = await response.json();
-        if (
-          payload !== null &&
-          typeof payload === "object" &&
-          !Array.isArray(payload) &&
-          typeof (payload as { error?: unknown }).error === "string"
-        ) {
-          code = (payload as { error: string }).error;
-        }
-      } catch {
-        // Keep the status-derived code; the body was not the documented error envelope.
-      }
-      throw new CloudJobsApiError({ code, status: response.status });
+      throw await this.responseError(response);
     }
 
     let payload: unknown;
@@ -289,4 +335,27 @@ export class CloudJobsClient {
       throw new CloudJobsApiError({ code: "unexpected_response", status: response.status });
     }
   }
+
+  private async responseError(response: Response): Promise<CloudJobsApiError> {
+    let code = `http_${response.status}`;
+    try {
+      const payload: unknown = await response.json();
+      if (
+        payload !== null &&
+        typeof payload === "object" &&
+        !Array.isArray(payload) &&
+        typeof (payload as { error?: unknown }).error === "string"
+      ) {
+        code = (payload as { error: string }).error;
+      }
+    } catch {
+      // Keep the status-derived code; the body was not the documented error envelope.
+    }
+    return new CloudJobsApiError({ code, status: response.status });
+  }
+}
+
+async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }

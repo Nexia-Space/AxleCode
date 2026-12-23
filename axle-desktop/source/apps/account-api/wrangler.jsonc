@@ -6,6 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
   "triggers": { "crons": ["* * * * *"] },
+  "r2_buckets": [{ "binding": "AXLE_CLOUD_ARTIFACTS", "bucket_name": "axle-cloud-artifacts" }],
   "services": [
     { "binding": "AXLE_GATEWAY_SERVICE", "service": "axle-gateway" },
     { "binding": "AXLE_AUTH_SERVICE", "service": "axle-auth" },

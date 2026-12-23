@@ -12,6 +12,12 @@ import type {
   CloudWorkerLeaseInput,
   CloudWorkerUpdateInput,
 } from "@axle/contracts";
+import type {
+  CloudArtifactDownload,
+  CloudArtifactKind,
+  CloudArtifactUploadTarget,
+} from "./cloudArtifacts.ts";
+import { CLOUD_ARTIFACT_MAX_BYTES } from "./cloudArtifacts.ts";
 import type { CloudConfig, CloudEnvironment } from "./cloudConfig.ts";
 import type { BillingConfig, CloudJobEntitlement } from "./billingConfig.ts";
 import {
@@ -62,6 +68,27 @@ export interface CreditBillingView {
   readonly entries: ReadonlyArray<CreditLedgerEntryView>;
   readonly runHours: CloudRunHoursSummary;
 }
+
+interface ArtifactLeaseInput {
+  readonly jobId: string;
+  readonly environmentId: string;
+  readonly workerId: string;
+  readonly leaseToken: string;
+  readonly generation: number;
+}
+
+interface CloudArtifactUploadInput extends ArtifactLeaseInput {
+  readonly artifact: {
+    readonly kind: CloudArtifactKind;
+    readonly name: string;
+    readonly sha256: string;
+    readonly sizeBytes: number;
+  };
+}
+
+const ARTIFACT_KINDS = new Set<CloudArtifactKind>(["diff", "git-bundle", "log"]);
+const ARTIFACT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+const ARTIFACT_SHA256 = /^[a-f0-9]{64}$/u;
 
 export function createCloudDatabase(db: Db) {
   return {
@@ -280,6 +307,81 @@ export function createCloudJobStore(
     async get(userId: string, jobId: string): Promise<CloudJob> {
       return (await query("get", { userId, jobId })) as CloudJob;
     },
+    /**
+     * Reserves an artifact against the owner's plan before its bytes reach R2.
+     * The Mongo reservation includes pending uploads so concurrent workers
+     * cannot exceed the same storage allowance.
+     */
+    async authorizeArtifactUpload(
+      input: CloudArtifactUploadInput,
+    ): Promise<CloudArtifactUploadTarget> {
+      const artifact = input.artifact;
+      if (
+        !ARTIFACT_KINDS.has(artifact.kind) ||
+        !ARTIFACT_NAME.test(artifact.name) ||
+        !ARTIFACT_SHA256.test(artifact.sha256) ||
+        !Number.isSafeInteger(artifact.sizeBytes) ||
+        artifact.sizeBytes < 0 ||
+        artifact.sizeBytes > CLOUD_ARTIFACT_MAX_BYTES
+      ) {
+        throw new CloudJobError("invalid_artifact");
+      }
+      const owner = (await query("artifact-authorize", {
+        jobId: input.jobId,
+        environmentId: input.environmentId,
+        workerId: input.workerId,
+        leaseToken: input.leaseToken,
+        generation: input.generation,
+      })) as { userId?: unknown } | null;
+      if (typeof owner?.userId !== "string" || owner.userId.length === 0)
+        throw new CloudJobError("lease_lost");
+      const entitlement = await entitlementFor(owner.userId);
+      if (entitlement !== null && !entitlement.cloudCopyEnabled)
+        throw new CloudJobError("storage_not_entitled");
+      const storageKey = `jobs/${input.jobId}/${artifact.kind}/${artifact.name}`;
+      const quotaBytes =
+        entitlement === null ? null : entitlement.cloudStorageLimitGb * 1024 * 1024 * 1024;
+      const reservation = (await query("storage-reserve", {
+        userId: owner.userId,
+        jobId: input.jobId,
+        storageKey,
+        kind: artifact.kind,
+        sha256: artifact.sha256,
+        sizeBytes: artifact.sizeBytes,
+        quotaBytes,
+      })) as { alreadyCommitted?: unknown } | null;
+      return {
+        userId: owner.userId,
+        storageKey,
+        alreadyCommitted: reservation?.alreadyCommitted === true,
+        ...artifact,
+      };
+    },
+    async commitArtifactUpload(target: {
+      readonly storageKey: string;
+      readonly sha256: string;
+      readonly sizeBytes: number;
+    }): Promise<void> {
+      await query("storage-commit", target);
+    },
+    async abortArtifactUpload(storageKey: string): Promise<void> {
+      await query("storage-abort", { storageKey });
+    },
+    async artifactDownload(
+      userId: string,
+      jobId: string,
+      kind: CloudArtifactKind,
+      name: string,
+    ): Promise<CloudArtifactDownload> {
+      if (!ARTIFACT_KINDS.has(kind) || !ARTIFACT_NAME.test(name))
+        throw new CloudJobError("not_found");
+      return (await query("artifact-download", {
+        userId,
+        jobId,
+        kind,
+        name,
+      })) as CloudArtifactDownload;
+    },
     async events(
       userId: string,
       jobId: string,
@@ -445,15 +547,23 @@ export function createCloudJobStore(
       environment(environmentId);
       if (input.state === undefined && input.event === undefined)
         throw new CloudJobError("invalid_operation");
-      if (
-        input.result?.artifacts.some(
-          (artifact) =>
-            !artifact.storageKey.startsWith(`jobs/${jobId}/`) ||
-            artifact.storageKey.split("/").some((part) => part === ".." || part === "." || !part) ||
-            /[\\\x00-\x1f]/u.test(artifact.storageKey),
-        )
-      )
-        throw new CloudJobError("invalid_result");
+      if (input.result) {
+        const seen = new Set<string>();
+        for (const artifact of input.result.artifacts) {
+          const prefix = `jobs/${jobId}/${artifact.kind}/`;
+          const name = artifact.storageKey.slice(prefix.length);
+          if (
+            !artifact.storageKey.startsWith(prefix) ||
+            !ARTIFACT_NAME.test(name) ||
+            name.includes("/") ||
+            artifact.sizeBytes > CLOUD_ARTIFACT_MAX_BYTES ||
+            seen.has(artifact.storageKey)
+          ) {
+            throw new CloudJobError("invalid_result");
+          }
+          seen.add(artifact.storageKey);
+        }
+      }
       const job = (await query("update", {
         jobId,
         environmentId,

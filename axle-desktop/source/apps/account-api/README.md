@@ -107,9 +107,18 @@ so there are no bundled migration files; configuration comes from Worker binding
 From the repository root:
 
 ```sh
+pnpm --filter @axle/account-api exec wrangler r2 bucket create axle-cloud-artifacts
 pnpm --filter @axle/account-api exec wrangler deploy --dry-run --outdir dist   # bundle check
 pnpm --filter @axle/account-api exec wrangler deploy
 ```
+
+Cloud artifacts use the `AXLE_CLOUD_ARTIFACTS` R2 binding declared in
+`wrangler.jsonc`; the target bucket is `axle-cloud-artifacts`. The binding is
+required for worker uploads and owner downloads. Without it, cloud job
+metadata still works but artifact routes return `cloud_storage_not_configured`
+(503). Storage reservations and the plan quota live in MongoDB, while the
+verified bytes live in R2. The Node development server does not emulate R2, so
+artifact transfer must be verified through `wrangler dev` or a deployed Worker.
 
 Set the runtime secrets once per environment (values from the production GitHub environment):
 

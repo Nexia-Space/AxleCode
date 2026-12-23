@@ -557,6 +557,16 @@ class JobRun {
           }),
         );
       }
+      for (const artifact of artifacts) {
+        const bytes = await this.deps.artifacts.read(artifact);
+        await this.controlPlane.uploadArtifact(
+          this.environmentId,
+          this.jobId,
+          this.lease,
+          artifact,
+          bytes,
+        );
+      }
     } catch (error) {
       await this.markFailed("artifact_failed", messageOf(error));
       return;

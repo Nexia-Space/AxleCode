@@ -9,6 +9,7 @@ import { readAccountApiConfig } from "./config.ts";
 import { createAccountDatabase } from "./database.ts";
 import { readBillingConfig } from "./billingConfig.ts";
 import { readCloudConfig } from "./cloudConfig.ts";
+import { cloudArtifactBucket } from "./cloudArtifacts.ts";
 import { createCloudRequestHandler } from "./cloudHandler.ts";
 import { createCloudRevisionResolver } from "./cloudRevision.ts";
 import { createCloudScheduleRunner, type CloudScheduleRunner } from "./cloudScheduleRunner.ts";
@@ -44,6 +45,7 @@ export default {
       const { handle } = await initialize(
         environmentRecord(env),
         serviceFetchers(env),
+        cloudArtifactBucket(env.AXLE_CLOUD_ARTIFACTS),
         connection.db,
       );
       return await handle(request);
@@ -69,6 +71,7 @@ export default {
       const { runner, notifyPlanPasses } = await initialize(
         environmentRecord(env),
         serviceFetchers(env),
+        cloudArtifactBucket(env.AXLE_CLOUD_ARTIFACTS),
         connection.db,
       );
       if (runner) await runner.runDue();
@@ -99,6 +102,7 @@ let migrated = false;
 async function initialize(
   env: Readonly<Record<string, string | undefined>>,
   fetchers: { readonly gateway: BindingFetch | undefined; readonly auth: BindingFetch | undefined },
+  storage: ReturnType<typeof cloudArtifactBucket>,
   db: Db,
 ): Promise<WorkerApplication> {
   const config = readAccountApiConfig(env);
@@ -137,6 +141,7 @@ async function initialize(
     store: cloudStore,
     schedules: cloudScheduleStore,
     revisions: cloudRevisions,
+    storage,
     runSchedule: scheduleRunner
       ? (userId, scheduleId) => scheduleRunner.runNow(userId, scheduleId)
       : null,

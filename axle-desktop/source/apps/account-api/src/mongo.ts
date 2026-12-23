@@ -105,6 +105,8 @@ export async function ensureMongoIndexes(db: Db): Promise<void> {
     db
       .collection("axle_cloud_job_commands")
       .createIndex({ jobId: 1, commandId: 1 }, { unique: true }),
+    db.collection("axle_cloud_storage_objects").createIndex({ userId: 1, state: 1, updatedAt: 1 }),
+    db.collection("axle_cloud_storage_objects").createIndex({ jobId: 1, state: 1 }),
     db
       .collection("axle_credit_ledger")
       .createIndex({ userId: 1, idempotencyKey: 1 }, { unique: true }),

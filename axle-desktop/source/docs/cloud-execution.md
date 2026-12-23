@@ -23,7 +23,7 @@ worker (apps/cloud-worker)
   |  git clone (https-only, credential-free) -> workspace
   |  spawn `axle --prompt-stdin --json-stream --runtime-mode approval-required|full-access ...`
   |  relay approvals through the approval file (interactive jobs only)
-  `- upload artifacts -> jobs/{jobId}/{kind}/{name}
+  `- upload artifacts -> R2 jobs/{jobId}/{kind}/{name}
 ```
 
 | Piece                            | Where                                                                                      |
@@ -31,6 +31,7 @@ worker (apps/cloud-worker)
 | Job / lease / update contracts   | `packages/contracts/src/cloudJobs.ts`                                                      |
 | Schedule contracts               | `packages/contracts/src/cloudSchedules.ts`                                                 |
 | Control-plane routes             | `apps/account-api/src/cloudHandler.ts`                                                     |
+| Artifact storage                 | Cloudflare R2 binding `AXLE_CLOUD_ARTIFACTS`                                               |
 | Job persistence                  | `apps/account-api/src/cloudStore.ts`, `apps/account-api/src/cloudMongo.ts` (MongoDB)       |
 | Schedule persistence + dispatch  | `apps/account-api/src/cloudScheduleStore.ts`, `cloudScheduleRunner.ts`, `cloudRevision.ts` |
 | Schedule timing                  | `packages/shared/src/scheduleTiming.ts`                                                    |
@@ -70,28 +71,30 @@ All worker requests are `POST`, authenticated with `Authorization: Bearer <worke
 | `/v1/cloud-workers/{environmentId}/recover`                | Reclaim this worker's leased job after a worker restart.                       |
 | `/v1/cloud-workers/{environmentId}/jobs/{jobId}/heartbeat` | Extend the lease while the job runs.                                           |
 | `/v1/cloud-workers/{environmentId}/jobs/{jobId}/update`    | Report a state transition / event. Requires `commandId`.                       |
+| `/v1/cloud-workers/{environmentId}/jobs/{jobId}/artifacts` | Upload one verified artifact as raw bytes. Requires lease headers and sha256.  |
 
 ### Client routes
 
 Authenticated with the user's session; `cloud_access_denied` (403) when the user is not in `allowedUserIds`.
 
-| Route                                             | Purpose                                                               |
-| ------------------------------------------------- | --------------------------------------------------------------------- |
-| `GET /v1/cloud/environments`                      | Environments and their allowed provider/model pairs for client forms. |
-| `POST /v1/cloud/jobs`                             | Create a job (`201` created, `200` idempotent replay).                |
-| `GET /v1/cloud/jobs`                              | List the user's jobs.                                                 |
-| `GET /v1/cloud/jobs/{jobId}`                      | Current job state and result summary.                                 |
-| `GET /v1/cloud/jobs/{jobId}/events?after=&limit=` | Event log (cursor paginated; default 200, max 500).                   |
-| `POST /v1/cloud/jobs/{jobId}/responses`           | Answer an approval or input request.                                  |
-| `POST /v1/cloud/jobs/{jobId}/cancel`              | Request cancellation.                                                 |
-| `GET /v1/cloud/schedules`                         | List the caller's schedules.                                          |
-| `POST /v1/cloud/schedules`                        | Create or update a schedule (upsert by `scheduleId`).                 |
-| `DELETE /v1/cloud/schedules/{scheduleId}`         | Delete a schedule; returns `{ deleted }`.                             |
-| `GET /v1/cloud/schedules/{scheduleId}/runs`       | Jobs dispatched by the schedule, newest first.                        |
-| `POST /v1/cloud/schedules/{scheduleId}/run`       | Dispatch a manual run now.                                            |
-| `POST /v1/cloud/run/start`                        | Start a run-machine session (Pro only, one session at a time).        |
-| `POST /v1/cloud/run/activity`                     | Heartbeat an active session; bills elapsed run time.                  |
-| `POST /v1/cloud/run/stop`                         | Stop a session; idempotent after an idle auto-stop.                   |
+| Route                                                | Purpose                                                               |
+| ---------------------------------------------------- | --------------------------------------------------------------------- |
+| `GET /v1/cloud/environments`                         | Environments and their allowed provider/model pairs for client forms. |
+| `POST /v1/cloud/jobs`                                | Create a job (`201` created, `200` idempotent replay).                |
+| `GET /v1/cloud/jobs`                                 | List the user's jobs.                                                 |
+| `GET /v1/cloud/jobs/{jobId}`                         | Current job state and result summary.                                 |
+| `GET /v1/cloud/jobs/{jobId}/events?after=&limit=`    | Event log (cursor paginated; default 200, max 500).                   |
+| `POST /v1/cloud/jobs/{jobId}/responses`              | Answer an approval or input request.                                  |
+| `POST /v1/cloud/jobs/{jobId}/cancel`                 | Request cancellation.                                                 |
+| `GET /v1/cloud/jobs/{jobId}/artifacts/{kind}/{name}` | Download an owner's committed artifact from R2.                       |
+| `GET /v1/cloud/schedules`                            | List the caller's schedules.                                          |
+| `POST /v1/cloud/schedules`                           | Create or update a schedule (upsert by `scheduleId`).                 |
+| `DELETE /v1/cloud/schedules/{scheduleId}`            | Delete a schedule; returns `{ deleted }`.                             |
+| `GET /v1/cloud/schedules/{scheduleId}/runs`          | Jobs dispatched by the schedule, newest first.                        |
+| `POST /v1/cloud/schedules/{scheduleId}/run`          | Dispatch a manual run now.                                            |
+| `POST /v1/cloud/run/start`                           | Start a run-machine session (Pro only, one session at a time).        |
+| `POST /v1/cloud/run/activity`                        | Heartbeat an active session; bills elapsed run time.                  |
+| `POST /v1/cloud/run/stop`                            | Stop a session; idempotent after an idle auto-stop.                   |
 
 `POST /v1/cloud/jobs` also accepts a branch, tag, or commit as `sourceRevision`. Branch and tag
 refs are resolved to a pinned commit through the control plane before the job is persisted, so a
@@ -111,20 +114,22 @@ A cloud schedule is self-contained: it stores the repository, branch, prompt, pr
 
 ### Errors
 
-| Error                                                                         | Status |
-| ----------------------------------------------------------------------------- | ------ |
-| `cloud_not_configured`                                                        | 503    |
-| `unauthorized`                                                                | 401    |
-| `forbidden`, `cloud_access_denied`                                            | 403    |
-| `cloud_not_entitled`, `run_machine_not_entitled`, `run_hours_not_entitled`    | 403    |
-| `insufficient_credits`, `credit_account_missing`, `run_hours_exhausted`       | 402    |
-| `not_found`, `run_session_not_found`                                          | 404    |
-| `invalid_*`                                                                   | 400    |
-| `environment_unavailable`, `model_unavailable`                                | 422    |
-| `capacity_exceeded`, `event_limit_exceeded`                                   | 429    |
-| `source_revision_unavailable`, `schedule_limit_reached`, `run_session_active` | 409    |
-| any other `CloudJobError` code                                                | 409    |
-| `internal_error`                                                              | 500    |
+| Error                                                                                              | Status |
+| -------------------------------------------------------------------------------------------------- | ------ |
+| `cloud_not_configured`                                                                             | 503    |
+| `unauthorized`                                                                                     | 401    |
+| `forbidden`, `cloud_access_denied`                                                                 | 403    |
+| `cloud_not_entitled`, `run_machine_not_entitled`, `run_hours_not_entitled`, `storage_not_entitled` | 403    |
+| `insufficient_credits`, `credit_account_missing`, `run_hours_exhausted`                            | 402    |
+| `not_found`, `run_session_not_found`                                                               | 404    |
+| `invalid_*`                                                                                        | 400    |
+| `storage_quota_exceeded`, `artifact_too_large`                                                     | 413    |
+| `environment_unavailable`, `model_unavailable`                                                     | 422    |
+| `capacity_exceeded`, `event_limit_exceeded`                                                        | 429    |
+| `source_revision_unavailable`, `schedule_limit_reached`, `run_session_active`                      | 409    |
+| `cloud_storage_not_configured`, `storage_unavailable`                                              | 503    |
+| any other `CloudJobError` code                                                                     | 409    |
+| `internal_error`                                                                                   | 500    |
 
 ## Worker configuration
 
@@ -229,6 +234,7 @@ Provider credentials live only in the worker host environment (e.g. `ANTHROPIC_A
 - `plans[]`: unique plan ids. `cloudJobsEnabled` gates job creation (`cloud_not_entitled`); `monthlyCredits` is granted once per calendar month on first use; `maxConcurrentJobs` caps concurrent work per user (combined with `maxActiveJobsPerUser`, whichever is lower wins).
 - `gatewayCredits` (optional per plan): the monthly hosted-provider allowance applied to the gateway's plan balance when the subscription webhook confirms payment. The gateway sets (not adds) this bucket per subscription month; Free keeps the gateway's 100/day grant instead.
 - `cloudCopyEnabled`, `cloudStorageLimitGb`, `runMachineEnabled`, `monthlyRunHours`, `extraRunHoursEnabled` (optional per plan): Axle Cloud capabilities resolved into `entitlements` and returned by `GET /v1/cloud/billing` as `account.entitlements`. Free omits them (no cloud copy, no storage, no run machine); Pro sets `true`/`10`/`true`/`60`/`true`. Run machines are Pro-only, one session per user at a time, and auto-stop after `RUN_MACHINE_IDLE_TIMEOUT_MINUTES` (10) idle minutes.
+- `cloudStorageLimitGb` is enforced by MongoDB reservations before a worker writes to R2. Pending reservations count toward the quota for 15 minutes; committed artifacts continue to count until a retention/purge operation is added.
 - `extraRunHoursPriceUsd` (optional, default `0.5`): server-side price of one purchased extra run hour. The checkout request never supplies a price.
 - `features` (optional per plan): advisory gates for client surfaces, resolved server-side and exposed through `GET /v1/cloud/billing` as `account.entitlements`. Plans that omit `features` fall back to the closed baseline `{ scheduledTasksMax: 2, pullRequestReviews: false, teamSharing: false }`. `entitlements` is `null` on unmetered deployments, which clients treat as everything unlocked — only a positively resolved plan may gate a feature.
 - `defaultPlanId`: plan for users without an explicit assignment.
@@ -302,12 +308,13 @@ axle --prompt-stdin --json-stream --runtime-mode approval-required|full-access \
 - **Approvals**: default-deny; the worker only writes an allow when the user, through the control plane, allows that exact request id. Jobs with `runtimeMode: "full-access"` run without an approval file at all — scheduled runs rely on this, and creating the schedule is treated as consent.
 - **Pushed code only**: scheduled runs clone the repository at the resolved commit, so only pushed work is visible; local uncommitted changes never reach a scheduled run.
 - **Artifacts**: storage keys are confined to `jobs/{jobId}/{kind}/{name}` and validated against traversal; writes over the store's byte limit (default 100 MB) are rejected.
+- **Artifact transfer**: the worker re-reads and verifies each local artifact, declares its exact byte count and SHA-256, uploads the bytes with its lease capability, and reports completion only after R2 and MongoDB have accepted every artifact. R2 metadata is not trusted for access; downloads require an authenticated job owner and a matching committed manifest.
 - **Credentials**: the worker token is compared with a timing-safe hash and never logged; invalid config errors never echo the raw configuration.
 - **Observability**: logs never include prompts, worker capabilities, or DB error details.
 
 ## Limitations
 
-- The control plane stores only artifact **manifests** (kind, `storageKey`, `sha256`, `sizeBytes`); artifact bytes stay on worker storage and are fetched out of band.
+- The control plane stores artifact manifests and quota records in MongoDB; verified artifact bytes are stored in Cloudflare R2. The Node development server has no R2 binding, so artifact upload/download returns 503 there.
 - One job is leased to one worker at a time; `recover` exists for worker restarts, not for parallel execution of the same job.
 - Per-environment `maxConcurrentJobs`, lease duration, and per-job limits are enforced; a job that exceeds `maxDurationSeconds` is failed.
 - Workers are operator-run: the product makes no claim of a default public runner.

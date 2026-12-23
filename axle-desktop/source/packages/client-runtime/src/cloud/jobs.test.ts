@@ -60,6 +60,13 @@ function jsonResponse(status: number, payload: unknown): Response {
   });
 }
 
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const copy = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(copy).set(bytes);
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", copy));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 function createClient(options: {
   readonly token?: string | null;
   readonly handle?: (call: CapturedCall) => Response | Promise<Response>;
@@ -135,6 +142,56 @@ describe("CloudJobsClient", () => {
     const job = await client.getJob("job-1");
     expect(job.jobId).toBe("job-1");
     expect(calls[0]?.url).toBe("https://accounts.example.com/v1/cloud/jobs/job-1");
+  });
+
+  it("downloads an artifact only after verifying its manifest hash", async () => {
+    const bytes = new TextEncoder().encode("diff --git a/file b/file\n");
+    const artifact = {
+      kind: "diff" as const,
+      storageKey: "jobs/job-1/diff/changes.diff",
+      sha256: await sha256Hex(bytes),
+      sizeBytes: bytes.byteLength,
+    };
+    const { client, calls } = createClient({
+      handle: () =>
+        new Response(bytes, {
+          status: 200,
+          headers: {
+            "content-type": "text/x-diff; charset=utf-8",
+            "x-axle-artifact-sha256": artifact.sha256,
+          },
+        }),
+    });
+    const download = await client.downloadArtifact("job-1", artifact);
+    expect(calls[0]?.url).toBe(
+      "https://accounts.example.com/v1/cloud/jobs/job-1/artifacts/diff/changes.diff",
+    );
+    expect((calls[0]?.init?.headers as Record<string, string>).authorization).toBe(
+      "Bearer token-123",
+    );
+    expect(download.filename).toBe("changes.diff");
+    expect(download.blob.type).toBe("text/x-diff; charset=utf-8");
+    expect(await download.blob.text()).toBe("diff --git a/file b/file\n");
+  });
+
+  it("rejects a downloaded artifact whose bytes do not match the manifest", async () => {
+    const artifact = {
+      kind: "log" as const,
+      storageKey: "jobs/job-1/log/session.ndjson",
+      sha256: "a".repeat(64),
+      sizeBytes: 4,
+    };
+    const { client } = createClient({
+      handle: () =>
+        new Response("nope", {
+          status: 200,
+          headers: { "x-axle-artifact-sha256": artifact.sha256 },
+        }),
+    });
+    const failure = (await client
+      .downloadArtifact("job-1", artifact)
+      .catch((error: unknown) => error)) as CloudJobsApiError;
+    expect(failure.code).toBe("unexpected_response");
   });
 
   it("paginates events with after and limit", async () => {

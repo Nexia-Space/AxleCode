@@ -22,6 +22,7 @@ import {
   stopRunHoursSession,
   type RunHoursRecord,
 } from "./runHours.ts";
+import type { CloudArtifactDownload, CloudArtifactKind } from "./cloudArtifacts.ts";
 import { CloudJobError } from "./cloudErrors.ts";
 import { isDuplicateKeyError } from "./mongo.ts";
 import type { CloudQuery } from "./cloudStore.ts";
@@ -239,6 +240,30 @@ interface UpdateArgs extends LeaseArgs {
   failureCode?: string;
 }
 
+type ArtifactAuthorizeArgs = LeaseArgs;
+
+interface StorageReserveArgs {
+  userId: string;
+  jobId: string;
+  storageKey: string;
+  kind: CloudArtifactKind;
+  sha256: string;
+  sizeBytes: number;
+  quotaBytes: number | null;
+}
+
+interface StorageObjectDoc {
+  _id: string;
+  userId: string;
+  jobId: string;
+  kind: CloudArtifactKind;
+  sha256: string;
+  sizeBytes: number;
+  state: "pending" | "committed";
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 interface BillingArgs {
   userId: string;
   planId: string;
@@ -292,6 +317,7 @@ export function createCloudQuery(db: Db): CloudQuery {
   const subscriptions = db.collection<BillingSubscriptionDoc>("axle_billing_subscriptions");
   const billingEvents = db.collection<BillingEventDoc>("axle_billing_events");
   const runHourAccounts = db.collection<RunHoursAccountDoc>("axle_run_hour_accounts");
+  const storageObjects = db.collection<StorageObjectDoc>("axle_cloud_storage_objects");
 
   /** Serializes operations on one owner or environment, like pg_advisory_xact_lock. */
   const lock = async (session: ClientSession, key: string): Promise<void> => {
@@ -979,6 +1005,149 @@ export function createCloudQuery(db: Db): CloudQuery {
       );
       if (!updated) throw new CloudJobError("lease_lost");
       return leaseView(updated);
+    }
+
+    if (operation === "artifact-authorize") {
+      const a = args as unknown as ArtifactAuthorizeArgs;
+      const job = await jobs.findOne({ _id: a.jobId });
+      if (!job) throw new CloudJobError("not_found");
+      assertLease(job, a);
+      const now = new Date();
+      if (
+        job.state !== "finalizing" ||
+        job.leaseExpiresAt === null ||
+        job.leaseExpiresAt.getTime() <= now.getTime() ||
+        job.deadlineAt.getTime() <= now.getTime()
+      ) {
+        throw new CloudJobError("lease_lost");
+      }
+      return { userId: job.userId };
+    }
+
+    if (operation === "storage-reserve") {
+      const a = args as unknown as StorageReserveArgs;
+      return runTransaction(db, async (session) => {
+        await lock(session, `owner:${a.userId}`);
+        const existing = await storageObjects.findOne({ _id: a.storageKey }, { session });
+        if (existing && existing.userId !== a.userId)
+          throw new CloudJobError("storage_key_conflict");
+        if (existing && (existing.jobId !== a.jobId || existing.kind !== a.kind))
+          throw new CloudJobError("storage_key_conflict");
+        if (existing && (existing.sha256 !== a.sha256 || existing.sizeBytes !== a.sizeBytes))
+          throw new CloudJobError("idempotency_conflict");
+        if (existing?.state === "committed") return { alreadyCommitted: true };
+        const now = new Date();
+        const reservationCutoff = new Date(now.getTime() - 15 * 60 * 1000);
+        const aggregate = await storageObjects
+          .aggregate<{ usedBytes: number }>(
+            [
+              {
+                $match: {
+                  userId: a.userId,
+                  $or: [
+                    { state: "committed" },
+                    { state: "pending", updatedAt: { $gte: reservationCutoff } },
+                  ],
+                },
+              },
+              { $group: { _id: null, usedBytes: { $sum: "$sizeBytes" } } },
+            ],
+            { session },
+          )
+          .next();
+        const alreadyReserved =
+          existing && existing.updatedAt.getTime() >= reservationCutoff.getTime()
+            ? existing.sizeBytes
+            : 0;
+        const usedBytes = aggregate?.usedBytes ?? 0;
+        if (a.quotaBytes !== null && usedBytes - alreadyReserved + a.sizeBytes > a.quotaBytes) {
+          throw new CloudJobError("storage_quota_exceeded");
+        }
+        await storageObjects.updateOne(
+          { _id: a.storageKey },
+          {
+            $set: {
+              userId: a.userId,
+              jobId: a.jobId,
+              kind: a.kind,
+              sha256: a.sha256,
+              sizeBytes: a.sizeBytes,
+              state: "pending",
+              createdAt: existing?.createdAt ?? now,
+              updatedAt: now,
+            },
+          },
+          { upsert: true, session },
+        );
+        return { alreadyCommitted: false };
+      });
+    }
+
+    if (operation === "storage-commit") {
+      const a = args as unknown as { storageKey: string; sha256: string; sizeBytes: number };
+      const result = await storageObjects.updateOne(
+        {
+          _id: a.storageKey,
+          sha256: a.sha256,
+          sizeBytes: a.sizeBytes,
+          state: { $in: ["pending", "committed"] },
+        },
+        { $set: { state: "committed", updatedAt: new Date() } },
+      );
+      if (result.matchedCount === 0) throw new CloudJobError("idempotency_conflict");
+      return { committed: true };
+    }
+
+    if (operation === "storage-abort") {
+      const a = args as unknown as { storageKey: string };
+      await storageObjects.deleteOne({ _id: a.storageKey, state: "pending" });
+      return { aborted: true };
+    }
+
+    if (operation === "artifact-download") {
+      const a = args as unknown as {
+        userId: string;
+        jobId: string;
+        kind: CloudArtifactKind;
+        name: string;
+      };
+      const job = await jobs.findOne({ _id: a.jobId, userId: a.userId });
+      const storageKey = `jobs/${a.jobId}/${a.kind}/${a.name}`;
+      const result = (job?.result ?? null) as {
+        artifacts?: ReadonlyArray<{
+          kind?: unknown;
+          storageKey?: unknown;
+          sha256?: unknown;
+          sizeBytes?: unknown;
+        }>;
+      } | null;
+      const manifest = result?.artifacts?.find((artifact) => artifact.storageKey === storageKey);
+      if (
+        !manifest ||
+        manifest.kind !== a.kind ||
+        typeof manifest.sha256 !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(manifest.sha256) ||
+        typeof manifest.sizeBytes !== "number" ||
+        !Number.isSafeInteger(manifest.sizeBytes) ||
+        manifest.sizeBytes < 0
+      ) {
+        throw new CloudJobError("not_found");
+      }
+      const object = await storageObjects.findOne({
+        _id: storageKey,
+        userId: a.userId,
+        state: "committed",
+        sha256: manifest.sha256,
+        sizeBytes: manifest.sizeBytes,
+      });
+      if (!object) throw new CloudJobError("artifact_unavailable");
+      return {
+        kind: object.kind,
+        name: a.name,
+        storageKey: object._id,
+        sha256: object.sha256,
+        sizeBytes: object.sizeBytes,
+      } satisfies CloudArtifactDownload;
     }
 
     if (operation === "update") {

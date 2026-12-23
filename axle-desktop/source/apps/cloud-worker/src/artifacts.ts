@@ -59,7 +59,11 @@ export class FileArtifactStore {
   /** Absolute path for a storage key; refuses traversal and odd segments. */
   resolveStoragePath(storageKey: string): string {
     const segments = storageKey.split("/");
-    if (segments.length < 3 || segments[0] !== "jobs" || !segments.every((part) => SEGMENT_PATTERN.test(part))) {
+    if (
+      segments.length < 3 ||
+      segments[0] !== "jobs" ||
+      !segments.every((part) => SEGMENT_PATTERN.test(part))
+    ) {
       throw new ArtifactStoreError("invalid_storage_key");
     }
     return this.resolveSegmentPath(segments);
@@ -85,7 +89,11 @@ export class FileArtifactStore {
         callback(null, chunk);
       },
     });
-    await pipeline(NodeFS.createReadStream(args.sourcePath), hasher, NodeFS.createWriteStream(destination));
+    await pipeline(
+      NodeFS.createReadStream(args.sourcePath),
+      hasher,
+      NodeFS.createWriteStream(destination),
+    );
     return {
       kind: args.kind,
       storageKey,
@@ -113,6 +121,17 @@ export class FileArtifactStore {
       sha256: NodeCrypto.createHash("sha256").update(buffer).digest("hex"),
       sizeBytes: buffer.byteLength,
     };
+  }
+
+  /** Read a stored artifact and re-verify the exact bytes before an upload. */
+  async read(artifact: CloudArtifact): Promise<Uint8Array> {
+    const bytes = new Uint8Array(
+      await NodeFS.promises.readFile(this.resolveStoragePath(artifact.storageKey)),
+    );
+    if (bytes.byteLength !== artifact.sizeBytes) throw new ArtifactStoreError("changed");
+    const sha256 = NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+    if (sha256 !== artifact.sha256) throw new ArtifactStoreError("changed");
+    return bytes;
   }
 
   private resolveSegmentPath(segments: ReadonlyArray<string>): string {

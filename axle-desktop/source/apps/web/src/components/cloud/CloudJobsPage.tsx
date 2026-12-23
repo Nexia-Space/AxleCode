@@ -7,6 +7,7 @@ import {
   CheckIcon,
   CloudIcon,
   CloudOffIcon,
+  DownloadIcon,
   LogInIcon,
   LoaderCircleIcon,
   PlusIcon,
@@ -123,8 +124,14 @@ function describeError(error: unknown): string {
         return "Branch tracking requires a GitHub repository. Paste a full commit SHA instead.";
       case "event_limit_exceeded":
         return "This job produced too many events and stopped streaming.";
+      case "cloud_storage_not_configured":
+        return "Artifact storage is not configured for this deployment.";
+      case "storage_unavailable":
+        return "Artifact storage is temporarily unavailable. Try again shortly.";
+      case "artifact_unavailable":
+        return "That artifact is no longer available.";
       case "not_found":
-        return "That job no longer exists.";
+        return "That cloud job or artifact no longer exists.";
       case "unexpected_response":
         return "The account service returned an unexpected response.";
       default:
@@ -335,7 +342,47 @@ function EventsList({ events }: { readonly events: ReadonlyArray<CloudJobEvent> 
   );
 }
 
-function ArtifactsSection({ job }: { readonly job: CloudJob }) {
+function ArtifactsSection({
+  client,
+  job,
+}: {
+  readonly client: CloudJobsClient;
+  readonly job: CloudJob;
+}) {
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDownloadingKey(null);
+    setDownloadError(null);
+  }, [job.jobId]);
+
+  const downloadArtifact = useCallback(
+    async (artifact: NonNullable<CloudJob["result"]>["artifacts"][number]) => {
+      const artifactKey = `${artifact.kind}:${artifact.storageKey}`;
+      setDownloadingKey(artifactKey);
+      setDownloadError(null);
+      try {
+        const download = await client.downloadArtifact(job.jobId, artifact);
+        const url = URL.createObjectURL(download.blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = download.filename;
+        anchor.rel = "noopener";
+        anchor.style.display = "none";
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      } catch (error) {
+        setDownloadError(describeError(error));
+      } finally {
+        setDownloadingKey((current) => (current === artifactKey ? null : current));
+      }
+    },
+    [client, job.jobId],
+  );
+
   if (job.result === null) return null;
   return (
     <section
@@ -352,28 +399,52 @@ function ArtifactsSection({ job }: { readonly job: CloudJob }) {
         <p className="mt-2 text-xs text-muted-foreground">No artifacts were produced.</p>
       ) : (
         <ul className="mt-2 divide-y divide-border/60 rounded-md border border-border/60 bg-background/60">
-          {job.result.artifacts.map((artifact) => (
-            <li
-              key={`${artifact.kind}-${artifact.storageKey}`}
-              className="flex items-center gap-2 px-3 py-2 text-xs"
-            >
-              <Badge variant="secondary" size="sm">
-                {artifact.kind}
-              </Badge>
-              <span className="min-w-0 flex-1 truncate font-mono text-foreground/80">
-                {artifact.storageKey}
-              </span>
-              <span className="shrink-0 text-muted-foreground">
-                {formatBytes(artifact.sizeBytes)}
-              </span>
-            </li>
-          ))}
+          {job.result.artifacts.map((artifact) => {
+            const artifactKey = `${artifact.kind}:${artifact.storageKey}`;
+            const downloading = downloadingKey === artifactKey;
+            const filename = artifact.storageKey.split("/").at(-1) ?? artifact.storageKey;
+            return (
+              <li key={artifactKey} className="flex items-center gap-2 px-3 py-2 text-xs">
+                <Badge variant="secondary" size="sm">
+                  {artifact.kind}
+                </Badge>
+                <span className="min-w-0 flex-1 truncate font-mono text-foreground/80">
+                  {artifact.storageKey}
+                </span>
+                <span className="shrink-0 text-muted-foreground">
+                  {formatBytes(artifact.sizeBytes)}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 shrink-0 px-2 text-[11px]"
+                  aria-label={`Download ${filename}`}
+                  disabled={downloadingKey !== null}
+                  data-testid={`cloud-artifact-download-${artifact.kind}`}
+                  onClick={() => void downloadArtifact(artifact)}
+                >
+                  {downloading ? (
+                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                  ) : (
+                    <DownloadIcon className="size-3.5" />
+                  )}
+                  {downloading ? "Downloading…" : "Download"}
+                </Button>
+              </li>
+            );
+          })}
         </ul>
       )}
-      <p className="mt-2 text-[11px] text-muted-foreground">
-        Artifacts are stored by the cloud service. Apply or cherry-pick changes from your local
-        checkout once you have reviewed the diff.
-      </p>
+      {downloadError !== null ? (
+        <p role="alert" className="mt-2 text-[11px] text-destructive-foreground">
+          {downloadError}
+        </p>
+      ) : (
+        <p className="mt-2 text-[11px] text-muted-foreground">
+          Downloads are verified against the job manifest before they are saved. Apply or
+          cherry-pick the diff from your local checkout after reviewing it.
+        </p>
+      )}
     </section>
   );
 }
@@ -996,6 +1067,7 @@ export function CloudJobsPage() {
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         <JobDetailPanel
+          client={client}
           job={job}
           selectedJobId={selectedJobId}
           events={events}
@@ -1022,6 +1094,7 @@ export function CloudJobsPage() {
 }
 
 function JobDetailPanel({
+  client,
   job,
   selectedJobId,
   events,
@@ -1035,6 +1108,7 @@ function JobDetailPanel({
   onRetry,
   onCreate,
 }: {
+  readonly client: CloudJobsClient;
   readonly job: CloudJob | null;
   readonly selectedJobId: string | null;
   readonly events: ReadonlyArray<CloudJobEvent>;
@@ -1226,7 +1300,7 @@ function JobDetailPanel({
           </p>
         </section>
 
-        <ArtifactsSection job={job} />
+        <ArtifactsSection client={client} job={job} />
 
         <section aria-label="Runtime events">
           <h2 className="mb-2 text-sm font-semibold text-foreground">Events</h2>

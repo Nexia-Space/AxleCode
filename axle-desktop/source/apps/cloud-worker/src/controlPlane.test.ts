@@ -3,10 +3,16 @@ import { CloudControlPlane, CloudControlPlaneError } from "./controlPlane.ts";
 import { cloudJobLeaseFixture } from "./testFixtures.ts";
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
 }
 
-function createClient(fetchImpl: typeof fetch, overrides: Partial<ConstructorParameters<typeof CloudControlPlane>[0]> = {}) {
+function createClient(
+  fetchImpl: typeof fetch,
+  overrides: Partial<ConstructorParameters<typeof CloudControlPlane>[0]> = {},
+) {
   return new CloudControlPlane({
     baseUrl: "https://accounts.example.com/",
     workerId: "worker-1",
@@ -30,8 +36,13 @@ describe("worker control-plane client", () => {
     expect(await client.claim("linux-standard")).toBeNull();
     const { url, init } = captured[0]!;
     expect(String(url)).toBe("https://accounts.example.com/v1/cloud-workers/linux-standard/claim");
-    expect((init?.headers as Record<string, string>).authorization).toBe(`Bearer ${"t".repeat(48)}`);
-    expect(JSON.parse(String(init?.body))).toEqual({ workerId: "worker-1", environmentId: "linux-standard" });
+    expect((init?.headers as Record<string, string>).authorization).toBe(
+      `Bearer ${"t".repeat(48)}`,
+    );
+    expect(JSON.parse(String(init?.body))).toEqual({
+      workerId: "worker-1",
+      environmentId: "linux-standard",
+    });
   });
 
   it("decodes a lease and reuses one command id across transport retries", async () => {
@@ -41,11 +52,16 @@ describe("worker control-plane client", () => {
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
       attempts += 1;
       bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-      if (attempts === 1) return new Response("{\"error\":\"internal_error\"}", { status: 500 });
+      if (attempts === 1) return new Response('{"error":"internal_error"}', { status: 500 });
       return jsonResponse({ ...lease.job, state: "running" });
     });
     const client = createClient(fetchImpl as unknown as typeof fetch);
-    const job = await client.update("linux-standard", lease.job.jobId, { leaseToken: lease.leaseToken, generation: lease.job.generation }, { state: "running" });
+    const job = await client.update(
+      "linux-standard",
+      lease.job.jobId,
+      { leaseToken: lease.leaseToken, generation: lease.job.generation },
+      { state: "running" },
+    );
     expect(attempts).toBe(2);
     expect(job.state).toBe("running");
 
@@ -60,7 +76,8 @@ describe("worker control-plane client", () => {
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
       attempts += 1;
       bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-      if (attempts === 1) return new Response("{}", { status: 429, headers: { "retry-after": "5" } });
+      if (attempts === 1)
+        return new Response("{}", { status: 429, headers: { "retry-after": "5" } });
       return jsonResponse(lease);
     });
     const client = createClient(fetchImpl as unknown as typeof fetch, {
@@ -68,7 +85,10 @@ describe("worker control-plane client", () => {
         sleeps.push(ms);
       },
     });
-    await client.heartbeat("linux-standard", lease.job.jobId, { leaseToken: lease.leaseToken, generation: lease.job.generation });
+    await client.heartbeat("linux-standard", lease.job.jobId, {
+      leaseToken: lease.leaseToken,
+      generation: lease.job.generation,
+    });
     expect(sleeps).toEqual([5_000]);
   });
 
@@ -76,7 +96,12 @@ describe("worker control-plane client", () => {
     const fetchImpl = vi.fn(async () => jsonResponse({ error: "lease_lost" }, 409));
     const client = createClient(fetchImpl as unknown as typeof fetch);
     const failure = client
-      .update("linux-standard", "job-1", { leaseToken: "lease-1", generation: 1 }, { state: "running" })
+      .update(
+        "linux-standard",
+        "job-1",
+        { leaseToken: "lease-1", generation: 1 },
+        { state: "running" },
+      )
       .catch((error: unknown) => error);
     const error = await failure;
     expect(error).toBeInstanceOf(CloudControlPlaneError);
@@ -107,5 +132,51 @@ describe("worker control-plane client", () => {
     expect(error).toBeInstanceOf(CloudControlPlaneError);
     expect((error as CloudControlPlaneError).code).toBe("invalid_response");
   });
-});
 
+  it("uploads verified artifact bytes with lease fencing and retries the same payload", async () => {
+    const artifact = {
+      kind: "diff" as const,
+      storageKey: "jobs/job-1/diff/changes.diff",
+      sha256: "a".repeat(64),
+      sizeBytes: 4,
+    };
+    const captured: Array<{ init: RequestInit; body: string }> = [];
+    let attempts = 0;
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      attempts += 1;
+      captured.push({
+        init: init!,
+        body: Buffer.from(init?.body as ArrayBuffer).toString("utf8"),
+      });
+      if (attempts === 1) return jsonResponse({ error: "storage_unavailable" }, 503);
+      return jsonResponse(
+        {
+          storageKey: artifact.storageKey,
+          sha256: artifact.sha256,
+          sizeBytes: artifact.sizeBytes,
+        },
+        201,
+      );
+    });
+    const client = createClient(fetchImpl as unknown as typeof fetch);
+    await client.uploadArtifact(
+      "linux-standard",
+      "job-1",
+      { leaseToken: "lease-1", generation: 3 },
+      artifact,
+      new TextEncoder().encode("diff"),
+    );
+    expect(attempts).toBe(2);
+    expect(captured[0]!.body).toBe("diff");
+    expect(captured[1]!.body).toBe("diff");
+    const headers = captured[0]!.init.headers as Record<string, string>;
+    expect(headers.authorization).toBe(`Bearer ${"t".repeat(48)}`);
+    expect(headers["x-axle-worker-id"]).toBe("worker-1");
+    expect(headers["x-axle-lease-token"]).toBe("lease-1");
+    expect(headers["x-axle-generation"]).toBe("3");
+    expect(headers["x-axle-artifact-kind"]).toBe("diff");
+    expect(headers["x-axle-artifact-name"]).toBe("changes.diff");
+    expect(headers["x-axle-artifact-size-bytes"]).toBe("4");
+    expect(headers["x-axle-artifact-sha256"]).toBe(artifact.sha256);
+  });
+});

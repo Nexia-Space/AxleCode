@@ -10,6 +10,8 @@ import {
   type CloudJobState,
 } from "@axle/contracts";
 
+type CloudArtifact = CloudJobResult["artifacts"][number];
+
 const decodeJob = Schema.decodeUnknownSync(CloudJob);
 const decodeLease = Schema.decodeUnknownSync(CloudJobLease);
 
@@ -76,7 +78,10 @@ export class CloudControlPlane {
   }
 
   async claim(environmentId: string): Promise<CloudJobLease | null> {
-    const { body } = await this.post(environmentId, "claim", { workerId: this.workerId, environmentId });
+    const { body } = await this.post(environmentId, "claim", {
+      workerId: this.workerId,
+      environmentId,
+    });
     if (body === null || body === undefined) return null;
     return this.decodeLease(body);
   }
@@ -85,7 +90,11 @@ export class CloudControlPlane {
     await this.post(environmentId, "recover", { workerId: this.workerId, environmentId });
   }
 
-  async heartbeat(environmentId: string, jobId: string, lease: WorkerLeaseRef): Promise<CloudJobLease> {
+  async heartbeat(
+    environmentId: string,
+    jobId: string,
+    lease: WorkerLeaseRef,
+  ): Promise<CloudJobLease> {
     const { body } = await this.post(environmentId, `jobs/${encodeURIComponent(jobId)}/heartbeat`, {
       workerId: this.workerId,
       leaseToken: lease.leaseToken,
@@ -111,11 +120,90 @@ export class CloudControlPlane {
     if (update.pendingRequest !== undefined) payload.pendingRequest = update.pendingRequest;
     if (update.result !== undefined) payload.result = update.result;
     if (update.failureCode !== undefined) payload.failureCode = update.failureCode;
-    const { body } = await this.post(environmentId, `jobs/${encodeURIComponent(jobId)}/update`, payload);
+    const { body } = await this.post(
+      environmentId,
+      `jobs/${encodeURIComponent(jobId)}/update`,
+      payload,
+    );
     try {
       return decodeJob(body);
     } catch {
       throw new CloudControlPlaneError("invalid_response", 200);
+    }
+  }
+
+  /**
+   * Upload one verified artifact to the control plane. The payload is re-sent
+   * unchanged on transport retries; the control plane reserves and commits the
+   * same storage key idempotently.
+   */
+  async uploadArtifact(
+    environmentId: string,
+    jobId: string,
+    lease: WorkerLeaseRef,
+    artifact: CloudArtifact,
+    bytes: Uint8Array,
+  ): Promise<void> {
+    const name = artifact.storageKey.split("/").at(-1) ?? "";
+    const url = `${this.baseUrl}/v1/cloud-workers/${encodeURIComponent(environmentId)}/jobs/${encodeURIComponent(jobId)}/artifacts`;
+    const bodyBuffer = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(bodyBuffer).set(bytes);
+    let attempt = 0;
+    while (true) {
+      attempt += 1;
+      let response: Response;
+      try {
+        response = await this.fetchImpl(url, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${this.token}`,
+            "content-type": "application/octet-stream",
+            "x-axle-worker-id": this.workerId,
+            "x-axle-lease-token": lease.leaseToken,
+            "x-axle-generation": String(lease.generation),
+            "x-axle-artifact-kind": artifact.kind,
+            "x-axle-artifact-name": name,
+            "x-axle-artifact-size-bytes": String(bytes.byteLength),
+            "x-axle-artifact-sha256": artifact.sha256,
+          },
+          body: bodyBuffer,
+        });
+      } catch {
+        if (attempt < this.attempts) {
+          await this.sleep(this.retryDelayMs * 2 ** (attempt - 1));
+          continue;
+        }
+        throw new CloudControlPlaneError("network_error", 0);
+      }
+      if ((response.status === 429 || response.status >= 500) && attempt < this.attempts) {
+        await this.sleep(this.retryDelayFor(response, attempt));
+        continue;
+      }
+      const text = await response.text();
+      let body: unknown = null;
+      if (text.trim().length > 0) {
+        try {
+          body = JSON.parse(text);
+        } catch {
+          body = null;
+        }
+      }
+      if (!response.ok)
+        throw new CloudControlPlaneError(
+          errorCode(body) ?? `http_${response.status}`,
+          response.status,
+        );
+      if (
+        body === null ||
+        typeof body !== "object" ||
+        Array.isArray(body) ||
+        (body as Record<string, unknown>).storageKey !== artifact.storageKey ||
+        (body as Record<string, unknown>).sha256 !== artifact.sha256 ||
+        (body as Record<string, unknown>).sizeBytes !== bytes.byteLength
+      ) {
+        throw new CloudControlPlaneError("invalid_response", response.status);
+      }
+      return;
     }
   }
 
@@ -166,7 +254,11 @@ export class CloudControlPlane {
           body = null;
         }
       }
-      if (!response.ok) throw new CloudControlPlaneError(errorCode(body) ?? `http_${response.status}`, response.status);
+      if (!response.ok)
+        throw new CloudControlPlaneError(
+          errorCode(body) ?? `http_${response.status}`,
+          response.status,
+        );
       return { status: response.status, body };
     }
   }

@@ -1,5 +1,7 @@
+import * as NodeCrypto from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { CloudJob } from "@axle/contracts";
+import type { CloudArtifactBucket, CloudArtifactObject } from "./cloudArtifacts.ts";
 import { AccountSessionAccessError } from "./errors.ts";
 import { createCloudRequestHandler } from "./cloudHandler.ts";
 import type { CloudScheduleStore } from "./cloudScheduleStore.ts";
@@ -123,6 +125,260 @@ describe("cloud HTTP authorization and routing", () => {
       expect.objectContaining({ workerId: "worker-test", environmentId: "linux-test" }),
     );
     expect(touchSession).not.toHaveBeenCalled();
+  });
+  it("stores a verified worker artifact in R2 and serves it back to its owner", async () => {
+    const objects = new Map<string, Uint8Array>();
+    const bucket: CloudArtifactBucket = {
+      put: async (key, value) => {
+        if (value instanceof ReadableStream) {
+          objects.set(key, new Uint8Array(await new Response(value).arrayBuffer()));
+          return;
+        }
+        objects.set(key, new Uint8Array(value));
+      },
+      get: async (key): Promise<CloudArtifactObject | null> => {
+        const value = objects.get(key);
+        if (!value) return null;
+        const body = new ArrayBuffer(value.byteLength);
+        new Uint8Array(body).set(value);
+        return {
+          body: new Blob([body]).stream(),
+          size: value.byteLength,
+          httpMetadata: { contentType: "text/x-diff; charset=utf-8" },
+        };
+      },
+      delete: async (key) => {
+        objects.delete(key);
+      },
+    };
+    handle = createCloudRequestHandler({
+      config: cloudConfigFixture,
+      store: createCloudJobStore(query, cloudConfigFixture),
+      storage: bucket,
+      authenticate: async () => ({ userId, sessionId: "session-a" }),
+      touchSession,
+      corsOrigin: "https://app.invalid",
+    });
+    const bytes = new TextEncoder().encode("diff --git a/file b/file\n+change\n");
+    const sha256 = NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+    const storageKey = "jobs/job-a/diff/changes.diff";
+    query.mockImplementation(async (operation: string) => {
+      if (operation === "artifact-authorize") return { userId };
+      if (operation === "storage-reserve" || operation === "storage-commit")
+        return { committed: true };
+      if (operation === "artifact-download")
+        return {
+          kind: "diff",
+          name: "changes.diff",
+          storageKey,
+          sha256,
+          sizeBytes: bytes.byteLength,
+        };
+      return null;
+    });
+    const upload = await handle(
+      new Request("https://account.invalid/v1/cloud-workers/linux-test/jobs/job-a/artifacts", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${cloudConfigFixture.workers[0]!.token}`,
+          "x-axle-worker-id": "worker-test",
+          "x-axle-lease-token": "lease-capability",
+          "x-axle-generation": "1",
+          "x-axle-artifact-kind": "diff",
+          "x-axle-artifact-name": "changes.diff",
+          "x-axle-artifact-size-bytes": String(bytes.byteLength),
+          "x-axle-artifact-sha256": sha256,
+        },
+        body: bytes,
+      }),
+    );
+    expect(upload?.status).toBe(201);
+    expect(await upload?.json()).toEqual({
+      storageKey,
+      sha256,
+      sizeBytes: bytes.byteLength,
+    });
+    expect(query).toHaveBeenCalledWith(
+      "storage-reserve",
+      expect.objectContaining({
+        userId,
+        jobId: "job-a",
+        storageKey,
+        sha256,
+        sizeBytes: bytes.byteLength,
+        quotaBytes: null,
+      }),
+    );
+    expect(objects.get(storageKey)).toEqual(bytes);
+
+    const download = await handle(
+      new Request("https://account.invalid/v1/cloud/jobs/job-a/artifacts/diff/changes.diff"),
+    );
+    expect(download?.status).toBe(200);
+    expect(download?.headers.get("x-axle-artifact-sha256")).toBe(sha256);
+    expect(download?.headers.get("content-disposition")).toBe(
+      'attachment; filename="changes.diff"',
+    );
+    expect(new Uint8Array(await download!.arrayBuffer())).toEqual(bytes);
+    expect(touchSession).toHaveBeenCalled();
+  });
+  it("rejects artifact bytes that do not match the worker manifest and rolls back the upload", async () => {
+    const bucket: CloudArtifactBucket = {
+      put: vi.fn(async (_key, value) => {
+        await new Response(value).arrayBuffer();
+      }),
+      get: vi.fn(),
+      delete: vi.fn(async () => {}),
+    };
+    handle = createCloudRequestHandler({
+      config: cloudConfigFixture,
+      store: createCloudJobStore(query, cloudConfigFixture),
+      storage: bucket,
+      authenticate: async () => ({ userId, sessionId: "session-a" }),
+      touchSession,
+      corsOrigin: "https://app.invalid",
+    });
+    query.mockImplementation(async (operation: string) => {
+      if (operation === "artifact-authorize") return { userId };
+      if (operation === "storage-reserve") return { alreadyCommitted: false };
+      return null;
+    });
+    const response = await handle(
+      new Request("https://account.invalid/v1/cloud-workers/linux-test/jobs/job-a/artifacts", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${cloudConfigFixture.workers[0]!.token}`,
+          "x-axle-worker-id": "worker-test",
+          "x-axle-lease-token": "lease-capability",
+          "x-axle-generation": "1",
+          "x-axle-artifact-kind": "diff",
+          "x-axle-artifact-name": "changes.diff",
+          "x-axle-artifact-size-bytes": String(new TextEncoder().encode("tampered").byteLength),
+          "x-axle-artifact-sha256": "a".repeat(64),
+        },
+        body: "tampered",
+      }),
+    );
+    expect(response?.status).toBe(400);
+    expect(await response?.json()).toEqual({ error: "invalid_artifact" });
+    expect(bucket.put).toHaveBeenCalledOnce();
+    expect(bucket.delete).toHaveBeenCalledWith("jobs/job-a/diff/changes.diff");
+    expect(query).toHaveBeenCalledWith("storage-abort", {
+      storageKey: "jobs/job-a/diff/changes.diff",
+    });
+  });
+  const uploadRequest = (body: string) =>
+    new Request("https://account.invalid/v1/cloud-workers/linux-test/jobs/job-a/artifacts", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${cloudConfigFixture.workers[0]!.token}`,
+        "x-axle-worker-id": "worker-test",
+        "x-axle-lease-token": "lease-capability",
+        "x-axle-generation": "1",
+        "x-axle-artifact-kind": "diff",
+        "x-axle-artifact-name": "changes.diff",
+        "x-axle-artifact-size-bytes": String(new TextEncoder().encode(body).byteLength),
+        "x-axle-artifact-sha256": NodeCrypto.createHash("sha256").update(body).digest("hex"),
+      },
+      body,
+    });
+  it("hands R2 a stream of known length, which it requires", async () => {
+    const known = new WeakMap<object, number>();
+    vi.stubGlobal(
+      "FixedLengthStream",
+      class extends TransformStream<Uint8Array, Uint8Array> {
+        constructor(length: number) {
+          super();
+          known.set(this.readable, length);
+        }
+      },
+    );
+    try {
+      const bucket: CloudArtifactBucket = {
+        put: vi.fn(async (_key, value) => {
+          if (known.get(value) !== 6) throw new TypeError("must have a known length");
+          await new Response(value).arrayBuffer();
+        }),
+        get: vi.fn(),
+        delete: vi.fn(async () => {}),
+      };
+      handle = createCloudRequestHandler({
+        config: cloudConfigFixture,
+        store: createCloudJobStore(query, cloudConfigFixture),
+        storage: bucket,
+        authenticate: async () => ({ userId, sessionId: "session-a" }),
+        touchSession,
+        corsOrigin: "https://app.invalid",
+      });
+      query.mockImplementation(async (operation: string) =>
+        operation === "artifact-authorize" ? { userId } : { alreadyCommitted: false },
+      );
+      expect((await handle(uploadRequest("change")))?.status).toBe(201);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("acknowledges a replayed upload without touching the committed object", async () => {
+    const bucket: CloudArtifactBucket = {
+      put: vi.fn(async () => {
+        throw new Error("R2 unavailable");
+      }),
+      get: vi.fn(),
+      delete: vi.fn(async () => {}),
+    };
+    handle = createCloudRequestHandler({
+      config: cloudConfigFixture,
+      store: createCloudJobStore(query, cloudConfigFixture),
+      storage: bucket,
+      authenticate: async () => ({ userId, sessionId: "session-a" }),
+      touchSession,
+      corsOrigin: "https://app.invalid",
+    });
+    query.mockImplementation(async (operation: string) =>
+      operation === "artifact-authorize" ? { userId } : { alreadyCommitted: true },
+    );
+    const response = await handle(uploadRequest("change"));
+    expect(response?.status).toBe(201);
+    expect(await response?.json()).toMatchObject({
+      storageKey: "jobs/job-a/diff/changes.diff",
+      sizeBytes: 6,
+    });
+    expect(bucket.put).not.toHaveBeenCalled();
+    expect(bucket.delete).not.toHaveBeenCalled();
+  });
+  it("rejects an artifact upload without an explicit byte count before reserving storage", async () => {
+    const bucket: CloudArtifactBucket = {
+      put: vi.fn(),
+      get: vi.fn(),
+      delete: vi.fn(),
+    };
+    handle = createCloudRequestHandler({
+      config: cloudConfigFixture,
+      store: createCloudJobStore(query, cloudConfigFixture),
+      storage: bucket,
+      authenticate: async () => ({ userId, sessionId: "session-a" }),
+      touchSession,
+      corsOrigin: "https://app.invalid",
+    });
+    const response = await handle(
+      new Request("https://account.invalid/v1/cloud-workers/linux-test/jobs/job-a/artifacts", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${cloudConfigFixture.workers[0]!.token}`,
+          "x-axle-worker-id": "worker-test",
+          "x-axle-lease-token": "lease-capability",
+          "x-axle-generation": "1",
+          "x-axle-artifact-kind": "diff",
+          "x-axle-artifact-name": "changes.diff",
+          "x-axle-artifact-sha256": "a".repeat(64),
+        },
+        body: "tampered",
+      }),
+    );
+    expect(response?.status).toBe(400);
+    expect(await response?.json()).toEqual({ error: "invalid_artifact" });
+    expect(query).not.toHaveBeenCalled();
+    expect(bucket.put).not.toHaveBeenCalled();
   });
   it("maps lease loss to conflict and rejects missing fencing fields", async () => {
     const body = { workerId: "worker-test", leaseToken: "private-capability", generation: 1 };

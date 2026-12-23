@@ -198,6 +198,107 @@ describe("cloud Mongo transactions (in-memory replica set)", () => {
     expect(completed.state).toBe("completed");
   });
 
+  it("reserves storage before upload, commits it idempotently, and exposes it only through the completed result", async () => {
+    userId = "user-a";
+    const billed = billedStore();
+    const created = await billed.create(userId, cloudInputFixture);
+    const lease = await claim(billed);
+    const jobId = created.job.jobId;
+    const auth = credentials(lease);
+    await billed.update(jobId, "linux-test", { ...auth, commandId: "run", state: "running" });
+    await billed.update(jobId, "linux-test", {
+      ...auth,
+      commandId: "finalize",
+      state: "finalizing",
+    });
+
+    const storageObjects = db.collection<{
+      _id: string;
+      userId: string;
+      jobId: string;
+      kind: string;
+      sha256: string;
+      sizeBytes: number;
+      state: string;
+      createdAt: Date;
+      updatedAt: Date;
+    }>("axle_cloud_storage_objects");
+    await storageObjects.insertOne({
+      _id: "jobs/existing/diff/large.diff",
+      userId,
+      jobId: "existing",
+      kind: "diff",
+      sha256: "e".repeat(64),
+      sizeBytes: 10 * 1024 * 1024 * 1024 - 1,
+      state: "committed",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const content = "diff --git a/file b/file\n+change\n";
+    const artifact = {
+      kind: "diff" as const,
+      name: "changes.diff",
+      sha256: NodeCrypto.createHash("sha256").update(content).digest("hex"),
+      sizeBytes: Buffer.byteLength(content),
+    };
+    await expect(
+      billed.authorizeArtifactUpload({ jobId, environmentId: "linux-test", ...auth, artifact }),
+    ).rejects.toMatchObject({ code: "storage_quota_exceeded" });
+    await storageObjects.deleteOne({ _id: "jobs/existing/diff/large.diff" });
+
+    const target = await billed.authorizeArtifactUpload({
+      jobId,
+      environmentId: "linux-test",
+      ...auth,
+      artifact,
+    });
+    expect(target).toMatchObject({ userId, storageKey: `jobs/${jobId}/diff/changes.diff` });
+    expect(await storageObjects.findOne({ _id: target.storageKey })).toMatchObject({
+      userId,
+      jobId,
+      state: "pending",
+      sizeBytes: artifact.sizeBytes,
+    });
+    expect(
+      await billed.authorizeArtifactUpload({
+        jobId,
+        environmentId: "linux-test",
+        ...auth,
+        artifact,
+      }),
+    ).toEqual(target);
+    await billed.commitArtifactUpload(target);
+    await billed.commitArtifactUpload(target);
+
+    await expect(
+      billed.artifactDownload(userId, jobId, artifact.kind, artifact.name),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await billed.update(jobId, "linux-test", {
+      ...auth,
+      commandId: "complete",
+      state: "completed",
+      result: {
+        sourceRevision: cloudInputFixture.sourceRevision,
+        headRevision: "b".repeat(40),
+        artifacts: [
+          {
+            kind: artifact.kind,
+            storageKey: target.storageKey,
+            sha256: artifact.sha256,
+            sizeBytes: artifact.sizeBytes,
+          },
+        ],
+      },
+    });
+    expect(await billed.artifactDownload(userId, jobId, artifact.kind, artifact.name)).toEqual({
+      ...artifact,
+      storageKey: target.storageKey,
+    });
+    await expect(
+      billed.artifactDownload("another-user", jobId, artifact.kind, artifact.name),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
+
   it("cancels queued work immediately and prevents finalization after running cancellation", async () => {
     const queued = await create();
     expect((await store().cancel(userId, queued.job.jobId)).state).toBe("cancelled");
