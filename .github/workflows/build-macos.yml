@@ -228,8 +228,9 @@ jobs:
 
   build-macos-arm64:
     needs: [test-update-feeds, prepare-release]
-    # Build the ARM artifact on the supported Apple Silicon runner.
-    runs-on: macos-15
+    # Keep the native ARM build on the current standard Apple Silicon pool.
+    # macos-15 repeatedly timed out waiting for a hosted runner in release runs.
+    runs-on: macos-26
     defaults:
       run:
         working-directory: axle-desktop/source
