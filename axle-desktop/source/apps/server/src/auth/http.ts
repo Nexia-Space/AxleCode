@@ -290,7 +290,7 @@ export const authHttpApiLayer = HttpApiBuilder.group(
                 )
               : undefined;
             yield* appendCredentialResponseHeaders;
-            return yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+            const issued = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
               args.payload.subject_token,
               requestedScopes,
               deriveAuthClientMetadata({
@@ -305,6 +305,11 @@ export const authHttpApiLayer = HttpApiBuilder.group(
               }),
               proofKeyThumbprint ? { proofKeyThumbprint } : undefined,
             );
+            if (issued.token_type !== "Bearer") return issued;
+            // The relay token in the pairing code expires with it, so a paired
+            // phone needs one that lasts as long as its session.
+            const relay = yield* getRelayPairingInfo(issued.expires_in);
+            return relay === null ? issued : { ...issued, relay_token: relay.token };
           },
           traceRelayRequest,
           Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>

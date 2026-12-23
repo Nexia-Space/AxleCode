@@ -190,6 +190,8 @@ export const AuthAccessTokenResult = Schema.Struct({
   token_type: Schema.Literals(["Bearer", "DPoP"]),
   expires_in: Schema.Number,
   scope: TrimmedNonEmptyString,
+  /** Relay transport token that lives as long as this session. */
+  relay_token: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type AuthAccessTokenResult = typeof AuthAccessTokenResult.Type;
 
