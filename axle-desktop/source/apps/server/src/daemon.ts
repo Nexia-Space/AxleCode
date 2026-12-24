@@ -11,6 +11,7 @@ import * as NodePath from "node:path";
 import * as ServerConfig from "./config.ts";
 import { runServerCommand } from "./cli/server.ts";
 import { sharedServerCommandFlags, type CliServerFlags } from "./cli/config.ts";
+import { packagedDaemonEnvironment } from "./daemonEnvironment.ts";
 import {
   daemonLauncherEnvironmentFromProcess,
   installedCommandFromLaunchdPlist,
@@ -725,6 +726,15 @@ const daemonRunCommand = Command.make("run", daemonRunFlags).pipe(
         process.env.T3CODE_HOME = DEFAULT_DAEMON_BASE_DIR;
       }
       process.env.AXLE_DESKTOP_BOOTSTRAP_TOKEN = ensureDesktopBootstrapToken(flags);
+      Object.assign(
+        process.env,
+        packagedDaemonEnvironment({
+          entryScript: process.argv[1],
+          platform: process.platform,
+          stateDir: NodePath.join(resolveBaseDir(flags), "userdata"),
+          environment: process.env,
+        }),
+      );
       watchForUninstalledApp();
     }).pipe(
       Effect.andThen(
