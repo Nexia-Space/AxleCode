@@ -224,6 +224,8 @@ export interface BackendInstanceSpec {
 
 interface ActiveBackendRun {
   readonly id: number;
+  // True when attached to a daemon this app does not own.
+  readonly external: boolean;
   readonly scope: Scope.Closeable;
   readonly fiber: Option.Option<Fiber.Fiber<void, never>>;
   readonly pid: Option.Option<number>;
@@ -272,7 +274,12 @@ const closeRun = (
 ): Effect.Effect<void> => {
   const waitForFiber = Option.match(run.fiber, {
     onNone: () => Effect.void,
-    onSome: (fiber) => Fiber.await(fiber).pipe(Effect.asVoid),
+    // Closing the scope ends a child process, and its run then finishes by
+    // itself. An external run owns no process, only an endless health check, so
+    // waiting for it would block quitting forever while the app still holds the
+    // single-instance lock.
+    onSome: (fiber) =>
+      (run.external ? Fiber.interrupt(fiber) : Fiber.await(fiber)).pipe(Effect.asVoid),
   });
   const close = Scope.close(run.scope, Exit.void).pipe(Effect.andThen(waitForFiber));
 
@@ -562,6 +569,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
             ...latest,
             active: Option.some({
               id: latest.nextRunId,
+              external: config.value.external === true,
               scope: runScope,
               fiber: Option.none(),
               pid: Option.none(),

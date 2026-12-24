@@ -6,6 +6,8 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -339,6 +341,47 @@ describe("DesktopBackendManager", () => {
         assert.equal(stoppedSnapshot.desiredRunning, false);
         assert.equal(stoppedSnapshot.ready, false);
         assert.equal(Option.isNone(stoppedSnapshot.activePid), true);
+      }),
+    ),
+  );
+
+  // Quitting waits for stop(). While attached to the daemon there is no child
+  // process whose exit would end the run, so stop() has to end the health check
+  // itself; otherwise the app never exits and every later launch is refused.
+  it.live("stops promptly while attached to an external daemon", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let spawnCount = 0;
+        const ready = yield* Deferred.make<void>();
+        const scope = yield* Scope.make("sequential");
+
+        const instance = yield* makeTestInstance({
+          config: { ...baseConfig, external: true },
+          spawnerLayer: Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() =>
+              Effect.sync(() => {
+                spawnCount += 1;
+                return makeProcess();
+              }),
+            ),
+          ),
+          onReady: Deferred.succeed(ready, void 0).pipe(Effect.asVoid),
+        }).pipe(Scope.provide(scope));
+
+        yield* instance.start;
+        yield* Deferred.await(ready);
+
+        // Forked so a hang fails the assertion instead of the whole run.
+        const stopping = yield* Effect.forkDetach(instance.stop());
+        const stopped = yield* Fiber.await(stopping).pipe(
+          Effect.timeoutOption(Duration.seconds(2)),
+        );
+
+        assert.isTrue(Option.isSome(stopped), "stop() never finished");
+        assert.equal(spawnCount, 0);
+        assert.equal((yield* instance.snapshot).ready, false);
+        yield* Scope.close(scope, Exit.void);
       }),
     ),
   );
