@@ -640,6 +640,23 @@ function applyCodexOAuthContextPolicy(
   };
 }
 
+/** The explanation a provider gave, without anything that looks like a key. */
+function reportedFailure(body: string): string | undefined {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(payload)) return undefined;
+  const error = payload.error;
+  const message =
+    nonEmptyString(error) ??
+    (isRecord(error) ? nonEmptyString(error.message) : undefined) ??
+    nonEmptyString(payload.message);
+  return message?.replace(/\b(?:sk|pk|key)-[\w-]{6,}/giu, "[key]").slice(0, 200);
+}
+
 async function fetchJson(
   fetchImplementation: FetchImplementation,
   url: string,
@@ -650,9 +667,26 @@ async function fetchJson(
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+    const reason = reportedFailure(await response.text().catch(() => ""));
+    throw new Error(`HTTP ${response.status}${reason === undefined ? "" : `: ${reason}`}`);
   }
-  const payload: unknown = await response.json();
+  const body = await response.text();
+  if (body.trimStart().startsWith("<")) {
+    throw new Error(
+      "The address returned a web page instead of a model list. Use the API address, which usually ends in /v1",
+    );
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    throw new Error("The model endpoint returned an invalid response");
+  }
+  // Some routers answer 200 and put the failure in the body.
+  if (isRecord(payload) && payload.data === undefined && payload.models === undefined) {
+    const reason = reportedFailure(body);
+    if (reason !== undefined) throw new Error(reason);
+  }
   if (!isRecord(payload)) {
     throw new Error("The model endpoint returned an invalid response");
   }

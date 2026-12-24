@@ -577,7 +577,7 @@ describe("discoverAxleModels", () => {
     );
 
     expect(result.models.map((model) => model.slug)).toEqual(["anthropic/zen-test"]);
-    expect(result.errors).toEqual(["OpenAI: HTTP 401"]);
+    expect(result.errors).toEqual(["OpenAI: HTTP 401: invalid key"]);
   });
 
   it("loads nested Anthropic capabilities from the per-model endpoint", async () => {
@@ -1206,5 +1206,28 @@ describe("discoverAxleModels", () => {
     expect(result.models.map((model) => [model.slug, model.subProvider])).toEqual([
       ["openai/gpt-5.6-sol", "OpenAI"],
     ]);
+  });
+
+  it.each([
+    [401, '{"error":{"message":"unauthorized client"}}', "HTTP 401: unauthorized client"],
+    [401, '{"message":"Bad key sk-abcdef123456"}', "HTTP 401: Bad key [key]"],
+    [502, "Bad gateway", "HTTP 502"],
+    [200, '{"error":{"message":"Insufficient balance"}}', "Insufficient balance"],
+    [200, "<!doctype html><html></html>", "web page instead of a model list"],
+    [200, "not json", "returned an invalid response"],
+  ])("says why a new provider was refused (%i %s)", async (status, body, expected) => {
+    const fetchImplementation = Object.assign(
+      async (input: string | URL | Request) =>
+        String(input).startsWith("https://router.test/")
+          ? new Response(body, { status })
+          : jsonResponse({}),
+      { preconnect: async () => undefined },
+    ) as typeof fetch;
+    const result = await discoverAxleModels(
+      { MY_ROUTER_BASE_URL: "https://router.test/v1", MY_ROUTER_API_KEY: "test" },
+      fetchImplementation,
+    );
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain(expected);
   });
 });
