@@ -165,4 +165,43 @@ describe("startRelayConnector", () => {
     expect(connector.isConnected()).toBe(false);
     expect(relay.closeCode).toBe(1000);
   });
+
+  it("gives way to another server for the same computer only when asked to", async () => {
+    const connect = (yieldWhenReplaced: boolean) => {
+      const sockets: FakeSocket[] = [];
+      const connector = startRelayConnector({
+        relayUrl: "https://relay.example",
+        token: "token-1",
+        localOrigin: "http://127.0.0.1:3773",
+        createRelaySocket: () => {
+          const socket = new FakeSocket();
+          sockets.push(socket);
+          return socket;
+        },
+        log: () => undefined,
+        reconnect: { initialMs: 1, maxMs: 1 },
+        yieldWhenReplaced,
+      });
+      return { sockets, connector };
+    };
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+    const replaced = { code: 1012, reason: "replaced by a newer daemon connection" };
+
+    const app = connect(true);
+    app.sockets[0]!.open();
+    app.sockets[0]!.emit("close", { code: 1006, reason: "" });
+    await settle();
+    expect(app.sockets).toHaveLength(2);
+    app.sockets[1]!.open();
+    app.sockets[1]!.emit("close", replaced);
+    await settle();
+    expect(app.sockets).toHaveLength(2);
+
+    const daemon = connect(false);
+    daemon.sockets[0]!.open();
+    daemon.sockets[0]!.emit("close", replaced);
+    await settle();
+    expect(daemon.sockets).toHaveLength(2);
+    daemon.connector.stop();
+  });
 });

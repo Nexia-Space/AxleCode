@@ -43,6 +43,49 @@ describe("serverRuntimeState", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("never hides a running daemon behind a server the app started", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-server-runtime-state-test-",
+      });
+      const statePath = path.join(root, "server.json");
+      const state = (
+        pid: number,
+        port: number,
+        role?: "daemon",
+      ): ServerRuntimeState.PersistedServerRuntimeState => ({
+        version: 1,
+        ...(role ? { role } : {}),
+        pid,
+        port,
+        origin: `http://127.0.0.1:${port}`,
+        startedAt: "2026-12-24T00:00:00.000Z",
+      });
+      const claim = (next: ServerRuntimeState.PersistedServerRuntimeState) =>
+        ServerRuntimeState.claimServerRuntimeState({ path: statePath, state: next });
+      const port = ServerRuntimeState.readPersistedServerRuntimeState(statePath).pipe(
+        Effect.map((value) => Option.getOrThrow(value).port),
+      );
+
+      // This test process stands in for a daemon that is still running.
+      assert.isTrue(yield* claim(state(process.pid, 3773, "daemon")));
+      assert.isFalse(yield* claim(state(process.pid + 1, 3774)));
+      assert.strictEqual(yield* port, 3773);
+
+      // A daemon that died without cleaning up does not block anyone.
+      const gone = 2 ** 30;
+      yield* ServerRuntimeState.persistServerRuntimeState({
+        path: statePath,
+        state: state(gone, 3773, "daemon"),
+      });
+      assert.isTrue(yield* claim(state(process.pid + 1, 3774)));
+      assert.isTrue(yield* claim(state(process.pid, 3775, "daemon")));
+      assert.strictEqual(yield* port, 3775);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("treats a missing runtime state file as absent", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

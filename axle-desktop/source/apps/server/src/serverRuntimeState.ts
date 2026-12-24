@@ -87,6 +87,43 @@ export const persistServerRuntimeState = (input: {
     ),
   );
 
+const processIsAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM still proves the process exists.
+    return (error as { readonly code?: unknown }).code === "EPERM";
+  }
+};
+
+/**
+ * Records this server as the one other processes should find.
+ *
+ * A server the app started for itself leaves a running daemon's record alone:
+ * overwriting it would hide the daemon from every later launch, which would
+ * then keep starting servers of their own. Returns whether it was recorded.
+ */
+export const claimServerRuntimeState = (input: {
+  readonly path: string;
+  readonly state: PersistedServerRuntimeState;
+}) =>
+  Effect.gen(function* () {
+    if (input.state.role !== "daemon") {
+      const existing = yield* readPersistedServerRuntimeState(input.path);
+      if (
+        Option.isSome(existing) &&
+        existing.value.role === "daemon" &&
+        existing.value.pid !== input.state.pid &&
+        processIsAlive(existing.value.pid)
+      ) {
+        return false;
+      }
+    }
+    yield* persistServerRuntimeState(input);
+    return true;
+  });
+
 export const clearPersistedServerRuntimeState = (path: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

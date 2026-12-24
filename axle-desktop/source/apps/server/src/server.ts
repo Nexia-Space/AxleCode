@@ -93,9 +93,9 @@ import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import { OrchestrationLayerLive } from "./orchestration/runtimeLayer.ts";
 import {
+  claimServerRuntimeState,
   clearPersistedServerRuntimeState,
   makePersistedServerRuntimeState,
-  persistServerRuntimeState,
 } from "./serverRuntimeState.ts";
 import { orchestrationHttpApiLayer } from "./orchestration/http.ts";
 import { schedulesHttpApiLayer } from "./schedules/http.ts";
@@ -398,7 +398,7 @@ export const makeServerLayer = Layer.unwrap(
           const server = yield* HttpServer.HttpServer;
           const address = server.address;
           if (typeof address === "string" || !("port" in address)) {
-            return;
+            return false;
           }
 
           const state = yield* makePersistedServerRuntimeState({
@@ -407,12 +407,13 @@ export const makeServerLayer = Layer.unwrap(
             serverVersion: serverPackageJson.version,
             ...(process.env.AXLE_DAEMON === "1" ? { role: "daemon" as const } : {}),
           });
-          yield* persistServerRuntimeState({
+          return yield* claimServerRuntimeState({
             path: config.serverRuntimeStatePath,
             state,
           });
         }),
-        () => clearPersistedServerRuntimeState(config.serverRuntimeStatePath),
+        (claimed) =>
+          claimed ? clearPersistedServerRuntimeState(config.serverRuntimeStatePath) : Effect.void,
       ),
     );
     const tailscaleServeLayer = config.tailscaleServeEnabled
@@ -507,6 +508,9 @@ export const makeServerLayer = Layer.unwrap(
             relayUrl,
             token,
             localOrigin: `http://127.0.0.1:${address.port}`,
+            // Two servers for one computer would keep replacing each other here,
+            // dropping the phone each time. The daemon is the one that stays.
+            yieldWhenReplaced: process.env.AXLE_DAEMON !== "1",
             log: (level, message, fields) => {
               const line = `[relay] ${message}`;
               if (fields === undefined) {

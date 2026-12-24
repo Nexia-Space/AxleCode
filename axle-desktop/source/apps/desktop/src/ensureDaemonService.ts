@@ -30,7 +30,9 @@ const serverEntryPath = (dirname: string): string => {
 };
 
 const READINESS_PATH = "/.well-known/t3/environment";
-const DEFAULT_READINESS_TIMEOUT_MS = 10_000;
+// A cold start resolves the login shell and opens the database, which has been
+// seen to take over 20 seconds. Giving up early starts a second server.
+const DEFAULT_READINESS_TIMEOUT_MS = 60_000;
 const READINESS_POLL_INTERVAL_MS = 200;
 const READINESS_PROBE_TIMEOUT_MS = 1_000;
 

@@ -11,6 +11,9 @@ import {
 
 const OPEN_STATE = 1;
 const HEARTBEAT_INTERVAL_MS = 30_000;
+// Sent by the relay to the older of two connections for one computer.
+const RELAY_REPLACED_CODE = 1012;
+const RELAY_REPLACED_REASON = "replaced by a newer daemon connection";
 
 export interface RelaySocketEvent {
   readonly data?: unknown;
@@ -41,6 +44,11 @@ export interface RelayConnectorOptions {
     message: string,
     fields?: Record<string, unknown>,
   ) => void;
+  /**
+   * Stop for good once another server connects for the same computer, instead
+   * of reconnecting and replacing it in turn.
+   */
+  readonly yieldWhenReplaced?: boolean;
   readonly reconnect?: { readonly initialMs?: number; readonly maxMs?: number };
 }
 
@@ -398,6 +406,15 @@ export function startRelayConnector(options: RelayConnectorOptions): RelayConnec
       dropChannels();
       if (socket === next) socket = null;
       if (wasConnected) log("warn", "relay connection closed", { code: event.code });
+      if (
+        options.yieldWhenReplaced === true &&
+        event.code === RELAY_REPLACED_CODE &&
+        event.reason === RELAY_REPLACED_REASON
+      ) {
+        stopped = true;
+        log("info", "another Axle server on this computer is handling the relay");
+        return;
+      }
       scheduleReconnect();
     });
     next.addEventListener("error", () => {
