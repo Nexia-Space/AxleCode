@@ -243,6 +243,10 @@ const DEFAULT_ONE_TIME_TOKEN_TTL_MINUTES = Duration.minutes(5);
 // window can still recover by re-bootstrapping rather than locking
 // the user out of the backend.
 const DESKTOP_BOOTSTRAP_TTL_HOURS = Duration.hours(24);
+// The background service runs for weeks and reads the same private token file
+// at every start. Expiring the token while it runs would protect nothing and
+// would lock the desktop app out of any service that is over a day old.
+const DAEMON_BOOTSTRAP_TTL = Duration.days(3650);
 const PAIRING_TOKEN_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const PAIRING_TOKEN_LENGTH = 12;
 const PAIRING_TOKEN_REJECTION_LIMIT =
@@ -304,7 +308,9 @@ export const make = Effect.gen(function* () {
       scopes: AuthAdministrativeScopes,
       subject: "desktop-bootstrap",
       expiresAt: DateTime.add(now, {
-        milliseconds: Duration.toMillis(DESKTOP_BOOTSTRAP_TTL_HOURS),
+        milliseconds: Duration.toMillis(
+          process.env.AXLE_DAEMON === "1" ? DAEMON_BOOTSTRAP_TTL : DESKTOP_BOOTSTRAP_TTL_HOURS,
+        ),
       }),
       // Unbounded uses so the renderer can re-exchange the seed for a
       // fresh bearer session after a page reload (or after the prior

@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AuthAdministrativeScopes } from "@axle/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 
 import * as ServerConfig from "../config.ts";
@@ -252,4 +253,59 @@ it.layer(NodeServices.layer)("EnvironmentAuth.layer", (it) => {
         ),
       ),
   );
+
+  it.effect("lets nobody in without a key", () =>
+    Effect.gen(function* () {
+      const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      const anonymous = { cookies: {}, headers: {}, url: "/ws", originalUrl: "/ws" } as never;
+      const forged = {
+        cookies: {},
+        headers: { host: "127.0.0.1" },
+        url: "/ws?wsTicket=axle-local-websocket",
+        originalUrl: "/ws?wsTicket=axle-local-websocket",
+      } as never;
+
+      expect((yield* serverAuth.authenticateHttpRequest(anonymous).pipe(Effect.flip))._tag).toBe(
+        "ServerAuthMissingCredentialError",
+      );
+      expect(
+        (yield* serverAuth.authenticateWebSocketUpgrade(anonymous).pipe(Effect.flip))._tag,
+      ).toBe("ServerAuthMissingCredentialError");
+      expect((yield* serverAuth.authenticateWebSocketUpgrade(forged).pipe(Effect.flip))._tag).toBe(
+        "ServerAuthInvalidCredentialError",
+      );
+      expect((yield* serverAuth.getSessionState(anonymous)).authenticated).toBe(false);
+    }).pipe(Effect.provide(makeEnvironmentAuthLayer())),
+  );
+
+  for (const [name, daemon, survives] of [
+    ["keeps the desktop app able to sign in to a service that has run for a month", "1", true],
+    ["still expires the token of a server the app started itself", undefined, false],
+  ] as const) {
+    it.effect(name, () =>
+      Effect.gen(function* () {
+        const previous = process.env.AXLE_DAEMON;
+        if (daemon === undefined) delete process.env.AXLE_DAEMON;
+        else process.env.AXLE_DAEMON = daemon;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.AXLE_DAEMON;
+            else process.env.AXLE_DAEMON = previous;
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+          yield* TestClock.adjust("30 days");
+          const result = yield* serverAuth
+            .createBrowserSession("desktop-bootstrap-token", requestMetadata)
+            .pipe(Effect.exit);
+          expect(result._tag).toBe(survives ? "Success" : "Failure");
+        }).pipe(
+          Effect.provide(
+            makeEnvironmentAuthLayer({ desktopBootstrapToken: "desktop-bootstrap-token" }),
+          ),
+        );
+      }).pipe(Effect.scoped),
+    );
+  }
 });

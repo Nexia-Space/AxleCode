@@ -24,6 +24,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 
@@ -558,18 +559,6 @@ export const make = Effect.gen(function* () {
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const crypto = yield* Crypto.Crypto;
   const descriptor = yield* policy.getDescriptor();
-  const openDescriptor: ServerAuthDescriptor = {
-    ...descriptor,
-    policy: "unsafe-no-auth",
-    bootstrapMethods: [],
-  };
-  const openLocalSession: AuthenticatedSession = {
-    sessionId: AuthSessionId.make("axle-local-session"),
-    subject: "axle-local-user",
-    method: "browser-session-cookie",
-    scopes: [...AuthAdministrativeScopes],
-  };
-
   const authenticateToken = (
     token: string,
   ): Effect.Effect<
@@ -639,13 +628,25 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  const getSessionState: EnvironmentAuth["Service"]["getSessionState"] = () =>
-    Effect.succeed({
-      authenticated: true,
-      auth: openDescriptor,
-      scopes: openLocalSession.scopes,
-      sessionMethod: openLocalSession.method,
-    } satisfies AuthSessionState).pipe(Effect.withSpan("EnvironmentAuth.getSessionState"));
+  const getSessionState: EnvironmentAuth["Service"]["getSessionState"] = (request) =>
+    authenticateRequest(request).pipe(
+      Effect.map(
+        (session) =>
+          ({
+            authenticated: true,
+            auth: descriptor,
+            scopes: session.scopes,
+            sessionMethod: session.method,
+            ...(session.expiresAt ? { expiresAt: DateTime.toUtc(session.expiresAt) } : {}),
+          }) satisfies AuthSessionState,
+      ),
+      // Not signed in is an answer here, not a failure: clients ask in order to
+      // find out how to sign in.
+      Effect.catchIf(isServerAuthCredentialError, () =>
+        Effect.succeed({ authenticated: false, auth: descriptor } satisfies AuthSessionState),
+      ),
+      Effect.withSpan("EnvironmentAuth.getSessionState"),
+    );
 
   const createBrowserSession: EnvironmentAuth["Service"]["createBrowserSession"] = (
     credential,
@@ -911,31 +912,48 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.issueStartupPairingUrl"),
     );
 
-  const issueWebSocketTicket: EnvironmentAuth["Service"]["issueWebSocketTicket"] = () =>
-    DateTime.now.pipe(
+  const issueWebSocketTicket: EnvironmentAuth["Service"]["issueWebSocketTicket"] = (session) =>
+    sessions.issueWebSocketToken(session.sessionId).pipe(
       Effect.map(
-        (now) =>
+        (issued) =>
           ({
-            ticket: "axle-local-websocket",
-            expiresAt: DateTime.toUtc(DateTime.add(now, { hours: 24 })),
+            ticket: issued.token,
+            expiresAt: DateTime.toUtc(issued.expiresAt),
           }) satisfies AuthWebSocketTicketResult,
       ),
+      Effect.mapError((cause) => new ServerAuthWebSocketTokenIssueError({ cause })),
       Effect.withSpan("EnvironmentAuth.issueWebSocketTicket"),
     );
 
-  const authenticateHttpRequest: EnvironmentAuth["Service"]["authenticateHttpRequest"] = () =>
-    Effect.succeed(openLocalSession).pipe(
-      Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"),
-    );
+  const authenticateHttpRequest: EnvironmentAuth["Service"]["authenticateHttpRequest"] = (
+    request,
+  ) =>
+    authenticateRequest(request).pipe(Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"));
 
   const authenticateWebSocketUpgrade: EnvironmentAuth["Service"]["authenticateWebSocketUpgrade"] =
-    Effect.fn("EnvironmentAuth.authenticateWebSocketUpgrade")(function* () {
-      return openLocalSession;
+    Effect.fn("EnvironmentAuth.authenticateWebSocketUpgrade")(function* (request) {
+      // Browsers and phones cannot set headers on a WebSocket, so they carry a
+      // short-lived ticket in the address instead of the session token itself.
+      const url = HttpServerRequest.toURL(request);
+      const ticket = Option.isSome(url) ? url.value.searchParams.get("wsTicket") : null;
+      if (ticket === null || ticket.trim().length === 0) {
+        return yield* authenticateRequest(request);
+      }
+      const session = yield* sessions
+        .verifyWebSocketToken(ticket)
+        .pipe(mapSessionVerificationErrors);
+      return {
+        sessionId: session.sessionId,
+        subject: session.subject,
+        method: session.method,
+        scopes: session.scopes,
+        ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
+      };
     });
 
   return EnvironmentAuth.of({
     getDescriptor: () =>
-      Effect.succeed(openDescriptor).pipe(Effect.withSpan("EnvironmentAuth.getDescriptor")),
+      Effect.succeed(descriptor).pipe(Effect.withSpan("EnvironmentAuth.getDescriptor")),
     getSessionState,
     createBrowserSession,
     exchangeBootstrapCredentialForAccessToken,

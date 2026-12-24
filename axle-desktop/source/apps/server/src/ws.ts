@@ -61,7 +61,12 @@ import {
   WsRpcGroup,
 } from "@axle/contracts";
 import { clamp } from "effect/Number";
-import { HttpRouter, HttpServerRequest, HttpServerRespondable } from "effect/unstable/http";
+import {
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+  HttpServerRespondable,
+} from "effect/unstable/http";
 import { RpcSerialization, RpcServer } from "effect/unstable/rpc";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
@@ -2313,7 +2318,21 @@ export const websocketRpcRouteLayer = Layer.unwrap(
         );
         return yield* Effect.acquireUseRelease(
           sessions.markConnected(session.sessionId),
-          () => rpcWebSocketHttpEffect,
+          // Removing a device must end the connection it already has, not just
+          // refuse its next one.
+          () =>
+            Effect.raceFirst(
+              rpcWebSocketHttpEffect,
+              sessions.streamChanges.pipe(
+                Stream.filter(
+                  (change) =>
+                    change.type === "clientRemoved" && change.sessionId === session.sessionId,
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+                Effect.as(HttpServerResponse.empty()),
+              ),
+            ),
           () => sessions.markDisconnected(session.sessionId),
         );
       }).pipe(
