@@ -7,7 +7,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 #[derive(Default)]
 struct SseDecoder {
-    buffer: String,
+    buffer: Vec<u8>,
 }
 
 fn token_count(value: &Value, field: &str) -> u32 {
@@ -53,20 +53,28 @@ fn gemini_usage(value: &Value) -> Option<UsageStats> {
 }
 
 impl SseDecoder {
+    /// Lines are split on bytes, so a character that arrives in two network
+    /// chunks is decoded whole. The space after `data:` is optional in SSE.
     fn push(&mut self, bytes: &[u8]) -> Vec<String> {
-        self.buffer.push_str(&String::from_utf8_lossy(bytes));
+        self.buffer.extend_from_slice(bytes);
         let mut payloads = Vec::new();
-
-        while let Some(line_end) = self.buffer.find('\n') {
-            let line = self.buffer[..line_end].trim().to_string();
-            self.buffer.drain(..=line_end);
-            if let Some(data) = line.strip_prefix("data: ") {
-                payloads.push(data.to_string());
-            }
+        while let Some(line_end) = self.buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = self.buffer.drain(..=line_end).collect();
+            payloads.extend(sse_payload(&line));
         }
-
         payloads
     }
+
+    /// The last event of a stream that ended without a trailing newline.
+    fn finish(&mut self) -> Option<String> {
+        sse_payload(&std::mem::take(&mut self.buffer))
+    }
+}
+
+fn sse_payload(line: &[u8]) -> Option<String> {
+    let line = String::from_utf8_lossy(line);
+    let data = line.trim().strip_prefix("data:")?.trim_start();
+    (!data.is_empty()).then(|| data.to_string())
 }
 
 /// Reasoning text a thinking-capable OpenAI-compatible endpoint streams
@@ -80,71 +88,186 @@ fn openai_reasoning_delta(delta: &Value) -> Option<&str> {
         .or_else(|| delta.get("reasoning").and_then(Value::as_str))
 }
 
+/// How much of a reply that is not a stream is kept to explain or salvage it.
+const MAX_UNSTREAMED_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Default)]
+struct OpenAiStreamState {
+    tool_calls: Vec<(String, String)>,
+    usage: Option<UsageStats>,
+    finished: bool,
+}
+
+impl OpenAiStreamState {
+    /// Handles one chunk, or a whole completion: some endpoints ignore
+    /// `stream: true` and answer with `message` where a chunk has `delta`.
+    fn apply(&mut self, value: &Value) -> Result<Vec<AssistantMessageEvent>, String> {
+        // Routers report failures inside a 200 reply. Skipping these made a
+        // rejected key or an empty balance look like a blank answer.
+        if let Some(message) = openai_reported_error(value) {
+            return Err(message);
+        }
+        if let Some(usage) = openai_usage(value) {
+            self.usage = Some(usage);
+        }
+        let choice = &value["choices"][0];
+        if choice["finish_reason"].is_string() {
+            self.finished = true;
+        }
+        let delta = if choice["delta"].is_object() {
+            &choice["delta"]
+        } else {
+            &choice["message"]
+        };
+        let mut events = Vec::new();
+        if let Some(text) = delta["content"].as_str() {
+            events.push(AssistantMessageEvent::TextDelta(text.to_string()));
+        }
+        if let Some(reasoning) = openai_reasoning_delta(delta) {
+            events.push(AssistantMessageEvent::ThinkingDelta(reasoning.to_string()));
+        }
+        for (position, call) in delta["tool_calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let index = call["index"].as_u64().unwrap_or(position as u64) as usize;
+            while self.tool_calls.len() <= index {
+                self.tool_calls.push((String::new(), String::new()));
+            }
+            if let Some(id) = call["id"].as_str() {
+                self.tool_calls[index].0 = id.to_string();
+            }
+            if let Some(name) = call["function"]["name"].as_str() {
+                self.tool_calls[index].1 = name.to_string();
+            }
+            events.push(AssistantMessageEvent::ToolCallDelta {
+                id: self.tool_calls[index].0.clone(),
+                name: self.tool_calls[index].1.clone(),
+                arguments_delta: call["function"]["arguments"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+            });
+        }
+        Ok(events)
+    }
+}
+
+fn openai_reported_error(value: &Value) -> Option<String> {
+    let error = value.get("error").filter(|error| !error.is_null())?;
+    let message = error
+        .as_str()
+        .or_else(|| error["message"].as_str())
+        .map(str::trim)
+        .filter(|message| !message.is_empty());
+    Some(match message {
+        Some(message) => format!("The provider reported an error: {message}"),
+        None => format!("The provider reported an error: {error}"),
+    })
+}
+
+/// Explains a successful reply that was neither a stream nor a completion.
+fn describe_unexpected_reply(body: &str) -> String {
+    let body = body.trim();
+    if body.is_empty() {
+        return "The provider accepted the request but sent back an empty reply.".to_string();
+    }
+    if body.starts_with('<') {
+        return "The provider sent back a web page instead of an API reply. Check that the base \
+                URL is the API address, which usually ends in /v1."
+            .to_string();
+    }
+    let excerpt: String = body.chars().take(300).collect();
+    format!("The provider sent back a reply Axle could not read: {excerpt}")
+}
+
 pub(crate) fn openai(response: Response) -> EventStream {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let mut byte_stream = response.bytes_stream();
 
     tokio::spawn(async move {
         let mut decoder = SseDecoder::default();
-        let mut tool_calls: Vec<(String, String)> = Vec::new();
-        let mut usage = None;
-        while let Some(chunk) = byte_stream.next().await {
-            let bytes = match chunk {
-                Ok(bytes) => bytes,
-                Err(error) => {
+        let mut state = OpenAiStreamState::default();
+        let mut saw_event = false;
+        let mut unstreamed = Vec::new();
+        loop {
+            let (payloads, ended) = match byte_stream.next().await {
+                Some(Ok(bytes)) => {
+                    if !saw_event && unstreamed.len() < MAX_UNSTREAMED_BYTES {
+                        unstreamed.extend_from_slice(&bytes);
+                    }
+                    (decoder.push(&bytes), false)
+                }
+                Some(Err(error)) => {
                     let _ = tx.send(AssistantMessageEvent::Error(error.to_string()));
                     return;
                 }
+                None => (decoder.finish().into_iter().collect(), true),
             };
 
-            for data in decoder.push(&bytes) {
+            for data in payloads {
+                saw_event = true;
+                unstreamed.clear();
                 if data == "[DONE]" {
-                    let _ = tx.send(AssistantMessageEvent::Done { usage });
+                    let _ = tx.send(AssistantMessageEvent::Done { usage: state.usage });
                     return;
                 }
                 let Ok(value) = serde_json::from_str::<Value>(&data) else {
                     let _ = tx.send(AssistantMessageEvent::Error(
-                        "OpenAI returned an invalid streaming event.".to_string(),
+                        "The provider returned an invalid streaming event.".to_string(),
                     ));
                     return;
                 };
-                let delta = &value["choices"][0]["delta"];
-                if let Some(parsed_usage) = openai_usage(&value) {
-                    usage = Some(parsed_usage);
-                }
-                if let Some(text) = delta["content"].as_str() {
-                    let _ = tx.send(AssistantMessageEvent::TextDelta(text.to_string()));
-                }
-                if let Some(reasoning) = openai_reasoning_delta(delta) {
-                    let _ = tx.send(AssistantMessageEvent::ThinkingDelta(reasoning.to_string()));
-                }
-                if let Some(calls) = delta["tool_calls"].as_array() {
-                    for call in calls {
-                        let index = call["index"].as_u64().unwrap_or(0) as usize;
-                        while tool_calls.len() <= index {
-                            tool_calls.push((String::new(), String::new()));
+                match state.apply(&value) {
+                    Ok(events) => {
+                        for event in events {
+                            let _ = tx.send(event);
                         }
-                        if let Some(id) = call["id"].as_str() {
-                            tool_calls[index].0 = id.to_string();
-                        }
-                        if let Some(name) = call["function"]["name"].as_str() {
-                            tool_calls[index].1 = name.to_string();
-                        }
-                        let _ = tx.send(AssistantMessageEvent::ToolCallDelta {
-                            id: tool_calls[index].0.clone(),
-                            name: tool_calls[index].1.clone(),
-                            arguments_delta: call["function"]["arguments"]
-                                .as_str()
-                                .unwrap_or("")
-                                .to_string(),
-                        });
+                    }
+                    Err(message) => {
+                        let _ = tx.send(AssistantMessageEvent::Error(message));
+                        return;
                     }
                 }
             }
+
+            if ended {
+                break;
+            }
         }
-        let _ = tx.send(AssistantMessageEvent::Error(
-            "OpenAI closed the response stream before completion.".to_string(),
-        ));
+
+        if !saw_event {
+            let body = String::from_utf8_lossy(&unstreamed);
+            let outcome = match serde_json::from_str::<Value>(body.trim()) {
+                Ok(value) if value["choices"][0]["message"].is_object() => state.apply(&value),
+                Ok(value) => Err(openai_reported_error(&value)
+                    .unwrap_or_else(|| describe_unexpected_reply(&body))),
+                Err(_) => Err(describe_unexpected_reply(&body)),
+            };
+            match outcome {
+                Ok(events) => {
+                    for event in events {
+                        let _ = tx.send(event);
+                    }
+                    let _ = tx.send(AssistantMessageEvent::Done { usage: state.usage });
+                }
+                Err(message) => {
+                    let _ = tx.send(AssistantMessageEvent::Error(message));
+                }
+            }
+            return;
+        }
+
+        // `finish_reason` marks a complete answer even without `[DONE]`.
+        let _ = tx.send(if state.finished {
+            AssistantMessageEvent::Done { usage: state.usage }
+        } else {
+            AssistantMessageEvent::Error(
+                "The provider closed the response stream before completion.".to_string(),
+            )
+        });
     });
 
     Box::pin(UnboundedReceiverStream::new(rx))
@@ -541,6 +664,83 @@ mod tests {
             decoder.push(b"1}\n\ndata: [DONE]\n"),
             vec!["{\"part\":1}", "[DONE]"]
         );
+    }
+
+    #[test]
+    fn decoder_accepts_missing_spaces_split_characters_and_a_missing_final_newline() {
+        let mut decoder = SseDecoder::default();
+        let line = "data:{\"t\":\"é\"}".as_bytes();
+        let split = line.len() - 3;
+        assert!(decoder.push(&line[..split]).is_empty());
+        assert!(decoder.push(&line[split..]).is_empty());
+        assert_eq!(decoder.finish().as_deref(), Some("{\"t\":\"é\"}"));
+        assert_eq!(decoder.finish(), None);
+    }
+
+    async fn openai_events(content_type: &str, body: &str) -> Vec<AssistantMessageEvent> {
+        let response = Response::from(
+            http::Response::builder()
+                .header("content-type", content_type)
+                .body(body.to_string())
+                .unwrap(),
+        );
+        openai(response).collect().await
+    }
+
+    fn outcome(events: &[AssistantMessageEvent]) -> (String, Result<(), String>) {
+        let text = events
+            .iter()
+            .filter_map(|event| match event {
+                AssistantMessageEvent::TextDelta(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let end = match events.last() {
+            Some(AssistantMessageEvent::Done { .. }) => Ok(()),
+            Some(AssistantMessageEvent::Error(message)) => Err(message.clone()),
+            _ => panic!("the stream must end with a completion or an error"),
+        };
+        (text, end)
+    }
+
+    #[tokio::test]
+    async fn accepts_every_shape_of_a_good_openai_compatible_reply() {
+        let chunk = r#"{"choices":[{"delta":{"content":"hi"}}]}"#;
+        let stop = r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#;
+        for body in [
+            format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+            format!("data:{chunk}\n\ndata:[DONE]"),
+            format!("data: {chunk}\n\ndata: {stop}\n\n"),
+            r#"{"choices":[{"message":{"role":"assistant","content":"hi"}}]}"#.to_string(),
+        ] {
+            let events = openai_events("text/event-stream", &body).await;
+            assert_eq!(outcome(&events), ("hi".to_string(), Ok(())), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn reports_failures_hidden_in_a_successful_reply() {
+        for (body, expected) in [
+            (
+                "data: {\"error\":{\"message\":\"Insufficient balance\"}}\n\ndata: [DONE]\n\n",
+                "Insufficient balance",
+            ),
+            (
+                r#"{"error":{"message":"unauthorized client"}}"#,
+                "unauthorized client",
+            ),
+            (r#"{"error":"bad key"}"#, "bad key"),
+            ("<!doctype html><html></html>", "web page"),
+            ("", "empty reply"),
+            (
+                "data: {\"choices\":[{\"delta\":{\"content\":\"h\"}}]}\n\n",
+                "before completion",
+            ),
+        ] {
+            let (_, end) = outcome(&openai_events("text/plain", body).await);
+            let message = end.expect_err(body);
+            assert!(message.contains(expected), "{message}");
+        }
     }
 
     #[test]

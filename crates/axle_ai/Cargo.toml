@@ -24,3 +24,6 @@ tracing.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 jsonwebtoken.workspace = true
+
+[dev-dependencies]
+http = "1"

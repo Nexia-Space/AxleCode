@@ -1968,6 +1968,92 @@ mod tests {
         remove_temporary_workspace(workspace).await;
     }
 
+    /// Answers with each scripted reply in turn, then keeps repeating the last.
+    struct ScriptedProvider {
+        replies: Vec<Vec<AssistantMessageEvent>>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl LlmProvider for ScriptedProvider {
+        fn provider_name(&self) -> &str {
+            "test"
+        }
+
+        async fn complete(
+            &self,
+            _messages: &[Message],
+            _options: &CompletionOptions,
+        ) -> anyhow::Result<Message> {
+            anyhow::bail!("the streaming agent loop must not call complete")
+        }
+
+        async fn stream(
+            &self,
+            _messages: &[Message],
+            _options: &CompletionOptions,
+        ) -> anyhow::Result<EventStream> {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let reply = self.replies[call.min(self.replies.len() - 1)].clone();
+            Ok(Box::pin(stream::iter(reply)))
+        }
+    }
+
+    async fn run_scripted(
+        replies: Vec<Vec<AssistantMessageEvent>>,
+    ) -> (anyhow::Result<String>, usize) {
+        let workspace = temporary_workspace();
+        tokio::fs::create_dir_all(&workspace).await.unwrap();
+        let cwd = workspace.to_string_lossy().to_string();
+        let mut session = SessionManager::create_new(&cwd, None).await.unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let agent = AgentLoop::new(
+            Arc::new(ScriptedProvider {
+                replies,
+                calls: calls.clone(),
+            }),
+            ToolRegistry::new(),
+            EventBus::new(),
+            AgentLoopOptions {
+                cwd,
+                ..AgentLoopOptions::default()
+            },
+        );
+        let result = agent.run_turn("hey", &mut session).await;
+        drop(agent);
+        drop(session);
+        remove_temporary_workspace(workspace).await;
+        (result, calls.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn asks_once_more_after_an_empty_reply_and_then_says_so() {
+        let empty = vec![AssistantMessageEvent::Done { usage: None }];
+        let answer = vec![
+            AssistantMessageEvent::TextDelta("hello".to_string()),
+            AssistantMessageEvent::Done { usage: None },
+        ];
+        let thinking = vec![
+            AssistantMessageEvent::ThinkingDelta("hmm".to_string()),
+            AssistantMessageEvent::Done { usage: None },
+        ];
+
+        let (result, calls) = run_scripted(vec![empty.clone(), answer]).await;
+        assert_eq!(result.unwrap(), "hello");
+        assert_eq!(calls, 2);
+
+        let (result, calls) = run_scripted(vec![empty]).await;
+        assert!(result.unwrap_err().to_string().contains("empty reply"));
+        assert_eq!(calls, 2);
+
+        let (result, calls) = run_scripted(vec![thinking]).await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("stopped after thinking"));
+        assert_eq!(calls, 1);
+    }
+
     #[test]
     fn detects_thinking_replay_errors() {
         assert!(is_thinking_replay_error(
@@ -2282,6 +2368,7 @@ impl AgentLoop {
             let mut context_recovery_attempted = false;
             let mut thinking_replay_recovery_attempted = false;
             let mut stream_retry_attempts: u32 = 0;
+            let mut empty_reply_retried = false;
             let (text_output, tool_call_parts, provider_state, thinking_output, attempt_usage) = 'completion: loop {
                 if let Some(context_window) = self.options.context_window_tokens {
                     self.compaction
@@ -2425,6 +2512,28 @@ impl AgentLoop {
                 if !saw_completion {
                     anyhow::bail!(
                         "LLM stream ended before a completion event; refusing to treat partial output as a completed turn"
+                    );
+                }
+                // A turn that never says or does anything is a failed request,
+                // not a finished one. Nothing was recorded, so ask once more
+                // before telling the user.
+                if text_output.trim().is_empty()
+                    && tool_call_parts.is_empty()
+                    && final_response.trim().is_empty()
+                {
+                    if !empty_reply_retried && thinking_output.trim().is_empty() {
+                        empty_reply_retried = true;
+                        tracing::warn!("Provider sent an empty reply; asking once more");
+                        sleep(stream_retry_delay(1)).await;
+                        continue 'completion;
+                    }
+                    if thinking_output.trim().is_empty() {
+                        anyhow::bail!(
+                            "The provider accepted the request but sent back an empty reply. Try again, or choose another model."
+                        );
+                    }
+                    anyhow::bail!(
+                        "The model stopped after thinking, without writing an answer. Try again, or lower the reasoning effort."
                     );
                 }
                 break (
